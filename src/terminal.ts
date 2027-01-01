@@ -44,6 +44,9 @@ export type PromptBlockedReason =
   | "muse-turn-chrome"
   | "muse-no-prompt"
   | "muse-composer-not-ready"
+  | "copilot-turn-chrome"
+  | "copilot-no-prompt"
+  | "copilot-composer-not-ready"
   | "pane-capture-unavailable";
 
 /** Why the pane gate refused. A closed union, like `PromptBlockedReason`. */
@@ -155,8 +158,8 @@ export interface TerminalAdapter {
    * foreground process and vendor prompt and composer checks before typing. A new backend
    * must share the vendor rules in tmux.ts before enabling automatic delivery. Keep timed
    * batches, draft protection, submit-only recovery and key choices intact. Recapture for
-   * Antigravity and gate each Grok key, checking the exact composer before Enter. In a recognized
-   * idle input for Claude, Codex, Antigravity, Muse or Grok, test unknown text with one uncharged
+   * Antigravity and gate each Grok or Copilot key, checking the exact composer before Enter. In a recognized
+   * idle input for Claude, Codex, Antigravity, Muse, Grok or Copilot, test unknown text with one uncharged
    * Space. Never repeat it for unchanged text. Continue only after seeing an empty input.
    * Recheck authority across waits and before further writes. Call reserveSend once,
    * just before the first write. A partial send must surface as mid-send or throw so the loop

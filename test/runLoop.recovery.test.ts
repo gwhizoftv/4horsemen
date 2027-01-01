@@ -2,11 +2,14 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { git } from "./support/workspaceFixture.js";
+import { git, passingVerify, repoRoot, writeDeclaration } from "./support/workspaceFixture.js";
+import { install } from "../src/install.js";
 import { mutateAgentLifecycle, observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
-import { agentRuntimePaths } from "../src/paths.js";
-import {  } from "../src/runLoop.js";
+import { agentRuntimePaths, createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
+import { CoordinatorRunLoop } from "../src/runLoop.js";
+import { TmuxController } from "../src/tmux.js";
 import {
+  initializeOperationalState,
   mutateCursorsState,
   readCursorsState,
   readJournal,
@@ -810,5 +813,109 @@ describe("ready-driven delivery and stall watchdog", () => {
       expect(f.messages.join("\n")).not.toContain("reported idle");
       expect(f.ui.sends).toBe(1);
     });
+  });
+
+  it("blocks Copilot restoreTerminals repair before respawn-pane when post-start hook conflicts or tampered wrappers appear", async () => {
+    const root = mkdtempSync(join(tmpdir(), "coord-copilot-recovery-"));
+    roots.push(root);
+    const origin = join(root, "origin.git");
+    const productRoot = join(root, "app");
+    const coordRoot = join(root, "coord-runtime");
+    const completesRoot = join(root, "completes");
+    git(root, "init", "--bare", "-q", origin);
+    git(root, "init", "-q", "--initial-branch=main", productRoot);
+    git(productRoot, "config", "user.name", "Test");
+    git(productRoot, "config", "user.email", "test@example.com");
+    writeFileSync(join(productRoot, "README.md"), "app\n");
+    git(productRoot, "add", ".");
+    git(productRoot, "commit", "-qm", "init");
+    git(productRoot, "remote", "add", "origin", origin);
+    git(productRoot, "push", "-q", "-u", "origin", "main");
+
+    const installed = install({
+      home: null,
+      installRoot: repoRoot,
+      productRoot,
+      coordRoot,
+      completesRoot,
+      agents: ["copilot"],
+      profile: "solo",
+      declarePath: writeDeclaration(root, { checks: [], verify: passingVerify }, "copilot-rec"),
+      writeProduct: false,
+      vendor: false,
+      bootstrap: false,
+      dryRun: false,
+      log: () => undefined
+    });
+    const clone = installed.clones[0]!;
+    const paths = issueRuntimePaths(coordRoot, 7, completesRoot);
+    createIssueRuntime(paths, ["copilot"]);
+    initializeOperationalState(paths, {
+      issue: 7,
+      issueSessionId: `issue-7:${"a".repeat(40)}`,
+      baselineSha: "a".repeat(40),
+      profile: "solo",
+      originalRoster: ["copilot"],
+      branchTemplate: "issue-{issue}/{agent}",
+      baseBranch: "main",
+      maxRevisionRounds: 3,
+      prPolicy: "owner-only",
+      automationDigest: "b".repeat(64),
+      automationDigestScheme: "sha256-length-prefixed-v1",
+      automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
+      trustedSourceCommit: "c".repeat(40),
+      origin: "https://github.com/example/app.git",
+      coordRoot,
+      configPath: installed.configPath,
+      agents: [{ id: "copilot", root: clone, launcher: "start-copilot.sh", delivery: "both", model: "gpt-5.4" }],
+      checks: [],
+      workflowCriticalPrefixes: [],
+      workflowCriticalFiles: [],
+      pollIntervalMs: 1000
+    });
+
+    const tmuxCalls: string[][] = [];
+    const terminal = new TmuxController(async (args) => {
+      tmuxCalls.push([...args]);
+      if (args[0] === "has-session") return { exitCode: 0, stdout: "", stderr: "" };
+      if (args[0] === "list-windows") return { exitCode: 0, stdout: "control\ncopilot\n", stderr: "" };
+      if (args[0] === "display-message") return { exitCode: 0, stdout: "1\tcopilot\t0\t0\n", stderr: "" };
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }, null, null, null, async () => undefined);
+
+    const makeLoop = () => new CoordinatorRunLoop(paths, {
+      terminal,
+      skipOwnerViews: true,
+      log: () => undefined
+    });
+
+    // 1. Conflicting .claude/settings.json introduced after start blocks repair before respawn-pane.
+    mkdirSync(join(clone, ".claude"), { recursive: true });
+    writeFileSync(join(clone, ".claude/settings.json"), JSON.stringify({ hooks: { PreToolUse: [{ hooks: [{ type: "command", command: "true" }] }] } }));
+    await expect(makeLoop().restoreTerminals()).rejects.toThrow(/conflicting/i);
+    expect(tmuxCalls.some((args) => args.includes("respawn-pane"))).toBe(false);
+    rmSync(join(clone, ".claude/settings.json"));
+
+    // 2. Foreign handler in .github/copilot/settings.local.json blocks repair before respawn-pane.
+    const localHooks = join(clone, ".github/copilot/settings.local.json");
+    const cleanHooks = readFileSync(localHooks, "utf8");
+    const parsedHooks = JSON.parse(cleanHooks) as { hooks: Record<string, unknown[]> };
+    parsedHooks.hooks.preToolUse!.push({ type: "command", bash: "echo foreign" });
+    writeFileSync(localHooks, JSON.stringify(parsedHooks, null, 2));
+    await expect(makeLoop().restoreTerminals()).rejects.toThrow(/conflicting/i);
+    expect(tmuxCalls.some((args) => args.includes("respawn-pane"))).toBe(false);
+    writeFileSync(localHooks, cleanHooks);
+
+    // 3. Tampered .coord/bin/copilot-bash blocks repair before respawn-pane.
+    const bashShim = join(clone, ".coord/bin/copilot-bash");
+    const cleanBash = readFileSync(bashShim, "utf8");
+    writeFileSync(bashShim, `${cleanBash}\n# tampered\n`, { mode: 0o755 });
+    await expect(makeLoop().restoreTerminals()).rejects.toThrow(/edited|canonical/i);
+    expect(tmuxCalls.some((args) => args.includes("respawn-pane"))).toBe(false);
+    writeFileSync(bashShim, cleanBash, { mode: 0o755 });
+
+    // Clean state allows respawn-pane to proceed with the frozen model.
+    await makeLoop().restoreTerminals();
+    expect(tmuxCalls.some((args) => args.includes("respawn-pane") && args.join(" ").includes("gpt-5.4"))).toBe(true);
   });
 });

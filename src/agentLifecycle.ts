@@ -4,6 +4,7 @@ import { digestSchema, agentIdSchema } from "./protocol.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
 import {
   classifyClaudeFailure,
+  classifyCopilotFailure,
   classifyCursorStatus,
   DIAGNOSTIC_MAX_BYTES,
   redactDiagnostic,
@@ -174,7 +175,7 @@ export type AgentLifecycleState = z.infer<typeof agentLifecycleStateSchema>;
 export type LifecycleFailure = z.infer<typeof lifecycleFailureSchema>;
 
 /** Raw vendor failure fields, sanitized before persistence. */
-export type ObservedFailure = FailureFields & { vendor: "claude" | "cursor"; status?: string };
+export type ObservedFailure = FailureFields & { vendor: "claude" | "cursor" | "copilot"; status?: string };
 
 export type LifecycleObservation = {
   /** `tool-start` opens a tool call and `tool-activity` closes one (or reports other activity); neither is a turn boundary. */
@@ -547,9 +548,11 @@ const recordFailure = (
   };
   const classification: Classification = failure.vendor === "claude"
     ? classifyClaudeFailure(fields, telemetry, { sessionId, now })
-    : { failureClass: classifyCursorStatus(failure.status), classConfidence: "reported", windows: [],
-      detail: redactDiagnostic([failure.status, fields.error, fields.errorDetails].filter((part) => part !== null && part !== undefined).join(" | ")),
-      resetsAt: null };
+    : failure.vendor === "copilot"
+      ? classifyCopilotFailure(fields)
+      : { failureClass: classifyCursorStatus(failure.status), classConfidence: "reported", windows: [],
+        detail: redactDiagnostic([failure.status, fields.error, fields.errorDetails].filter((part) => part !== null && part !== undefined).join(" | ")),
+        resetsAt: null };
   const actionId = correlated ? action.actionId : null;
   const episodeId = `${actionId ?? "advisory"}:${sessionId ?? "none"}:${turnId ?? action?.turnId ?? "none"}:${classification.failureClass}`;
   // A duplicate delivery of the same episode keeps its original observation. A retry that names no turn shares the

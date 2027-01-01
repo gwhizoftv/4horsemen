@@ -99,7 +99,7 @@ describe("operational state", () => {
       expect(() => startStateSchema.parse({ ...legacy, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
     }
     expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id: "claude", model: "provider/model" }] }))
-      .toThrow(/only supported on the opencode and grok agents/);
+      .toThrow(/only supported on the opencode, grok, and copilot agents/);
     expect(startStateSchema.parse(legacy)).toEqual(legacy);
   });
 
@@ -575,4 +575,27 @@ it("round trips intentional empty checks and frozen hook timing", () => {
   const empty = startStateSchema.parse({ ...start, checks: [], verify: { precommit: [], prepush: [] }, pendingChecks: ["unmerged native suite"] });
   expect(startStateSchema.parse(JSON.parse(JSON.stringify(empty)))).toMatchObject({ checks: [], verify: { precommit: [], prepush: [] }, pendingChecks: ["unmerged native suite"] });
   expect(startStateSchema.safeParse({ ...empty, checks: [{ name: "bad", argv: [""] }] }).success).toBe(false);
+});
+
+it("accepts concrete model and Copilot 1 theme on copilot, and rejects auto or malformed models", () => {
+  const copilotConfig = (model?: string) => ({
+    ...configFixture(),
+    agents: [{
+      id: "copilot",
+      root: "../coordination-copilot",
+      launcher: "start-copilot.sh",
+      delivery: "both",
+      terminalProfile: "Copilot 1",
+      xterm: { theme: "Copilot 1" },
+      ...(model === undefined ? {} : { model })
+    }]
+  });
+  expect(coordinatorConfigSchema.parse(copilotConfig("gpt-5.4")).agents[0]).toMatchObject({
+    id: "copilot",
+    model: "gpt-5.4",
+    xterm: { theme: "Copilot 1" }
+  });
+  for (const invalid of ["", " ", "--model", "gpt 5", "gpt\n5", "auto", "AUTO", "Auto"]) {
+    expect(coordinatorConfigSchema.safeParse(copilotConfig(invalid)).success, `expected reject for ${JSON.stringify(invalid)}`).toBe(false);
+  }
 });

@@ -54,7 +54,7 @@ describe("Terminal profiles", () => {
   });
 
   it("keeps owner settings, migrates generated Basic, and safely shares the first agent's custom template", () => {
-    const agents = ["claude", "codex", "antigravity", "muse", "grok", "opencode"];
+    const agents = ["claude", "codex", "antigravity", "muse", "grok", "opencode", "copilot"];
     const { build, config: saved } = configuredWorkspace({ agents });
     const custom = '../"A" $& <B>/Desk';
     for (const agent of saved.agents) agent.terminalProfile = ["codex", "antigravity"].includes(agent.id) ? custom : "Basic";
@@ -68,15 +68,15 @@ describe("Terminal profiles", () => {
       }
     } });
     expect(config.agents.map((agent) => agent.terminalProfile))
-      .toEqual(["Basic", custom, custom, "Muse 1", "Grok 1", "OpenCode 1"]);
-    expect(files.map((item) => item.name)).toEqual([custom, "Muse 1", "Grok 1", "OpenCode 1"]);
+      .toEqual(["Basic", custom, custom, "Muse 1", "Grok 1", "OpenCode 1", "Copilot 1"]);
+    expect(files.map((item) => item.name)).toEqual([custom, "Muse 1", "Grok 1", "OpenCode 1", "Copilot 1"]);
     expect(files[0]!.xml).toBe(template("Codex 1").replace("Codex 1", () => "../&quot;A&quot; $&amp; &lt;B&gt;/Desk"));
     expect(files[0]!.file).toMatch(/\/Coord Temporary Import\.terminal$/);
     expect(existsSync(dirname(files[0]!.file))).toBe(false);
   });
 
   it("ships only safe Codex-sized profiles with distinct, legible backgrounds", () => {
-    const agents = ["claude", "codex", "antigravity", "cursor", "grok", "muse", "opencode"];
+    const agents = ["claude", "codex", "antigravity", "cursor", "grok", "muse", "opencode", "copilot"];
     const names = agents.map((agent) => agentOwnerUiDefaults(agent).terminalProfile);
     expect(readdirSync(directory).sort()).toEqual(names.map((name) => name + ".terminal").sort());
     const decode = (xml: string, key: string) => {

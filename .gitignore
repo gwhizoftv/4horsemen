@@ -10,5 +10,6 @@ coverage/
 .antigravity/
 .agents/
 .muse/
+/.github/copilot/settings.local.json
 /tags
 .pnpm-store/

@@ -1,19 +1,23 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants, existsSync, readFileSync, realpathSync, statSync, unlinkSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { object, stringField, type GuardVendor } from "./agentEvent.js";
 import { agentLifecycleHookPath, hasManagedGuard } from "./agentHookSync.js";
 import { containmentCoverage, containmentSchema, readAgentLifecycle, recordContainmentEvidence } from "./agentLifecycle.js";
 import { localConfigGet, trackedLookup } from "./gitExec.js";
 import { sha256 } from "./hash.js";
 import { resolveWorkspaceConfig } from "./hookPolicy.js";
-import { assertNoSymlink, containedPath, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
-import { GIT_WRAPPER_RELATIVE_PATH } from "./setupWorkspace.js";
+import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside, issueRuntimePaths, type IssueRuntimePaths } from "./paths.js";
+import {
+  COMPLETES_ROOT_KEY,
+  COPILOT_SANDBOX_PROFILE_RELATIVE_PATH,
+  GIT_WRAPPER_RELATIVE_PATH
+} from "./setupWorkspace.js";
 import {
   acquireExclusiveLock, appendJournal, atomicWriteJson, readStartState, verifiedGuardSchema, verifiedGuardsSchema,
   type VerifiedGuard
 } from "./state.js";
-import { workspaceLocationFromConfig } from "./workspace.js";
+import { withStoredMailbox, workspaceLocationFromConfig } from "./workspace.js";
 
 // Increment when recognition or response semantics change. Configuration and
 // shim bytes also participate, so an install/reconfiguration invalidates probes.
@@ -94,6 +98,7 @@ export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record
   if (vendor === "cursor") return reason === undefined ? { permission: "allow" }
     : { permission: "deny", user_message: reason, agent_message: reason };
   if (vendor === "antigravity") return reason === undefined ? { decision: "allow" } : { decision: "deny", reason };
+  if (vendor === "copilot") return reason === undefined ? {} : { permissionDecision: "deny", permissionDecisionReason: reason };
   return reason === undefined ? {} : { hookSpecificOutput: {
     hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason
   } };
@@ -102,11 +107,49 @@ export const shellGuardResponse = (vendor: GuardVendor, reason?: string): Record
 export const normalizeShellRequest = (vendor: GuardVendor, value: unknown, clone: string) => {
   const raw = object(value);
   if (!raw) return null;
+  if (vendor === "copilot") {
+    const sessionId = stringField(raw, "sessionId", "session_id") ?? null;
+    const vendorVersion = stringField(raw, "version", "cli_version") ?? "unknown";
+    const baseCwd = stringField(raw, "cwd") ?? clone;
+    let parsedArgs: Record<string, unknown> | null = null;
+    if (typeof raw.toolArgs === "string") {
+      try {
+        parsedArgs = object(JSON.parse(raw.toolArgs) as unknown);
+      } catch {
+        return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+      }
+      if (parsedArgs === null) {
+        return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+      }
+    } else if (raw.toolArgs !== undefined) {
+      parsedArgs = object(raw.toolArgs);
+      if (parsedArgs === null) {
+        return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+      }
+    } else {
+      parsedArgs = object(raw.tool_input);
+      if (parsedArgs === null) {
+        return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+      }
+    }
+    const command: unknown = parsedArgs.command ?? parsedArgs.cmd;
+    if (typeof command !== "string" && !(Array.isArray(command) && command.every((part) => typeof part === "string"))) {
+      return { malformed: true as const, command: "" as string | string[], cwd: baseCwd, sessionId, vendorVersion };
+    }
+    return {
+      malformed: false as const,
+      command: command as string | string[],
+      cwd: stringField(parsedArgs, "cwd") ?? baseCwd,
+      sessionId,
+      vendorVersion
+    };
+  }
   const tool = object(raw.tool_input) ?? {};
   const args = object(object(raw.toolCall)?.args) ?? {};
   const command: unknown = vendor === "cursor" ? raw.command : vendor === "antigravity" ? args.CommandLine : tool.command;
   if (typeof command !== "string" && !(Array.isArray(command) && command.every((part) => typeof part === "string"))) return null;
   return {
+    malformed: false as const,
     command: command as string | string[],
     cwd: stringField(args, "Cwd") ?? stringField(tool, "cwd") ?? stringField(raw, "cwd") ?? clone,
     sessionId: stringField(raw, "session_id", "conversation_id", "conversationId") ?? null,
@@ -334,9 +377,274 @@ const runtimeFor = (clone: string, environment: NodeJS.ProcessEnv, explicitIssue
   const agent = localConfigGet(clone, "consensus.agentId");
   if (!agent) throw new Error("clone has no agent identity");
   const { configPath } = resolveWorkspaceConfig(clone);
-  const paths = issueRuntimePaths(workspaceLocationFromConfig(configPath).workspaceRoot, issue);
+  const defaultRoot = workspaceLocationFromConfig(configPath).workspaceRoot;
+  let paths = issueRuntimePaths(defaultRoot, issue);
+  const explicitRoot = environment.COORD_COPILOT_SANDBOX_COORD_ROOT;
+  if (agent === "copilot" && explicitRoot && existsSync(issueRuntimePaths(explicitRoot, issue).start)) {
+    const candidate = issueRuntimePaths(explicitRoot, issue);
+    const candidateStart = readStartState(candidate);
+    if (canonicalOrResolve(candidateStart.configPath) === canonicalOrResolve(configPath)) {
+      paths = candidate;
+    }
+  }
   if (!readStartState(paths).originalRoster.includes(agent)) throw new Error("agent is not in this issue");
   return { paths, agent };
+};
+
+const canonicalOrResolve = (target: string): string => {
+  const abs = resolve(target);
+  if (existsSync(abs)) {
+    try { return realpathSync(abs); } catch { return abs; }
+  }
+  const parent = dirname(abs);
+  if (parent !== abs && existsSync(parent)) {
+    try { return join(realpathSync(parent), basename(abs)); } catch { return abs; }
+  }
+  return abs;
+};
+
+const copilotProtectedWriteDenial = (
+  command: string | string[],
+  cwd: string,
+  clone: string,
+  env: NodeJS.ProcessEnv
+): string | null => {
+  const canonicalClone = canonicalOrResolve(clone);
+  let launcherName = "start-copilot.sh";
+  let coordRoot: string | null = null;
+  let completesRoot: string | null = null;
+  let allowedResponses: string | null = null;
+  let allowedDrop: string | null = null;
+  try {
+    const { paths, agent } = runtimeFor(clone, env);
+    const start = readStartState(paths);
+    const seat = start.agents.find((entry) => entry.id === agent);
+    if (seat?.launcher) launcherName = seat.launcher;
+    const full = withStoredMailbox(paths);
+    coordRoot = canonicalOrResolve(full.coordRoot);
+    completesRoot = canonicalOrResolve(full.completesRoot);
+    const runtime = agentRuntimePaths(full, agent);
+    allowedResponses = canonicalOrResolve(runtime.responsesDir);
+    allowedDrop = canonicalOrResolve(runtime.completeDir);
+  } catch {
+    try {
+      const { config } = resolveWorkspaceConfig(clone);
+      const seat = config.agents.find((entry) => entry.id === "copilot");
+      if (seat?.launcher) launcherName = seat.launcher;
+    } catch { /* fallback to default launcher name */ }
+    const rawCompletes = localConfigGet(clone, COMPLETES_ROOT_KEY);
+    if (rawCompletes) completesRoot = canonicalOrResolve(rawCompletes);
+  }
+  const enforcementPaths = [
+    join(canonicalClone, ".coord", "bin"),
+    join(canonicalClone, COPILOT_SANDBOX_PROFILE_RELATIVE_PATH),
+    join(canonicalClone, ".github", "copilot", "settings.local.json"),
+    canonicalOrResolve(resolve(canonicalClone, launcherName)),
+    join(canonicalClone, ".git", "hooks")
+  ];
+
+  const isDeniedTarget = (rawPath: string, baseDir: string, denyAncestors = false): string | null => {
+    if (rawPath === "" || rawPath === "/dev/null" || rawPath.startsWith("/dev/fd/")) return null;
+    const candidate = canonicalOrResolve(resolve(baseDir, rawPath));
+    for (const protectedPath of enforcementPaths) {
+      if (
+        candidate === protectedPath ||
+        isPathInside(protectedPath, candidate) ||
+        (denyAncestors && isPathInside(candidate, protectedPath))
+      ) {
+        return `Shell write to protected enforcement path '${rawPath}' is denied during automated issues.`;
+      }
+    }
+    if (
+      coordRoot !== null &&
+      (candidate === coordRoot || isPathInside(coordRoot, candidate) || (denyAncestors && isPathInside(candidate, coordRoot)))
+    ) {
+      if (allowedResponses === null || !(candidate === allowedResponses || isPathInside(allowedResponses, candidate))) {
+        return `Shell write to protected coordinator path '${rawPath}' is denied during automated issues.`;
+      }
+    }
+    if (
+      completesRoot !== null &&
+      (candidate === completesRoot || isPathInside(completesRoot, candidate) || (denyAncestors && isPathInside(candidate, completesRoot)))
+    ) {
+      if (allowedDrop === null || !(candidate === allowedDrop || isPathInside(allowedDrop, candidate))) {
+        return `Shell write to protected completion mailbox path '${rawPath}' is denied during automated issues.`;
+      }
+    }
+    return null;
+  };
+
+  const isExistingDir = (rawPath: string, baseDir: string): boolean => {
+    try { return statSync(resolve(baseDir, rawPath)).isDirectory(); } catch { return false; }
+  };
+
+  const extractOperands = (args: readonly Word[]): { operands: string[]; targetDir: string | null; noTargetDir: boolean } => {
+    const operands: string[] = [];
+    let targetDir: string | null = null;
+    let noTargetDir = false;
+    let afterDoubleDash = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const word = args[i]!;
+      if (!word.literal) continue;
+      if (!afterDoubleDash && word.text === "--") { afterDoubleDash = true; continue; }
+      if (!afterDoubleDash && (word.text === "-t" || word.text === "--target-directory")) {
+        const next = args[i + 1];
+        if (next?.literal) { targetDir = next.text; i += 1; }
+        continue;
+      }
+      if (!afterDoubleDash && word.text.startsWith("--target-directory=")) {
+        targetDir = word.text.slice("--target-directory=".length);
+        continue;
+      }
+      if (!afterDoubleDash && (word.text === "-T" || word.text === "--no-target-directory")) {
+        noTargetDir = true;
+        continue;
+      }
+      if (!afterDoubleDash && word.text.startsWith("-") && word.text !== "-") continue;
+      operands.push(word.text);
+    }
+    return { operands, targetDir, noTargetDir };
+  };
+
+  let budget = 256;
+  const visit = (input: string | string[], initialCwd: string, depth: number): string | null => {
+    if (depth > 4 || --budget < 0) return null;
+    const tokens = typeof input === "string" ? lex(input) : input.map((text) => ({ text, literal: true }));
+    let currentDir = initialCwd;
+    const dirStack: string[] = [];
+    let segment: Word[] = [];
+    const checkSegment = (): string | null => {
+      if (--budget < 0) { segment = []; return null; }
+      const words = segment;
+      segment = [];
+      let n = 0;
+      while (words[n]?.literal && /^[A-Za-z_][A-Za-z_0-9]*=/.test(words[n]?.text ?? "")) n += 1;
+      while (words[n]?.literal && ["env", "command", "exec", "nohup", "time"].includes(basename(words[n]?.text ?? ""))) {
+        n += 1;
+        while (words[n]?.text.startsWith("-")) n += 1;
+        while (words[n]?.literal && /^[A-Za-z_][A-Za-z_0-9]*=/.test(words[n]?.text ?? "")) n += 1;
+      }
+      const head = words[n++];
+      if (!head?.literal) return null;
+      const name = basename(head.text);
+      const args = words.slice(n);
+      if (name === "cd" || name === "pushd") {
+        const target = args[0]?.text === "--" ? args[1] : args[0];
+        if (target?.literal) {
+          try {
+            const next = realpathSync(resolve(currentDir, target.text));
+            if (statSync(next).isDirectory()) currentDir = next;
+          } catch { /* ignore */ }
+        }
+        return null;
+      }
+      if (["sh", "bash", "zsh", "dash"].includes(name)) {
+        let index = 0;
+        while (args[index]?.literal && /^-[a-zA-Z]+$/.test(args[index]?.text ?? "")) {
+          if (args[index]?.text.includes("c")) {
+            const script = args[index + 1];
+            if (script?.literal) return visit(script.text, currentDir, depth + 1);
+            return null;
+          }
+          index += 1;
+        }
+      }
+      if (["rm", "rmdir", "unlink", "chmod", "chown"].includes(name)) {
+        const { operands } = extractOperands(args);
+        for (const target of operands) {
+          const denial = isDeniedTarget(target, currentDir, true);
+          if (denial !== null) return denial;
+        }
+      } else if (name === "mv") {
+        const { operands, targetDir, noTargetDir } = extractOperands(args);
+        const sources = targetDir !== null ? operands : operands.length >= 2 ? operands.slice(0, -1) : operands;
+        const dest = targetDir ?? (operands.length >= 2 ? operands[operands.length - 1]! : null);
+        for (const src of sources) {
+          const denial = isDeniedTarget(src, currentDir, true);
+          if (denial !== null) return denial;
+        }
+        if (dest !== null) {
+          const destDenial = isDeniedTarget(dest, currentDir, noTargetDir);
+          if (destDenial !== null) return destDenial;
+          if (!noTargetDir && (targetDir !== null || dest.endsWith("/") || isExistingDir(dest, currentDir))) {
+            for (const src of sources) {
+              const placed = isDeniedTarget(join(dest, basename(src)), currentDir, true);
+              if (placed !== null) return placed;
+            }
+          }
+        }
+      } else if (["cp", "ln", "install"].includes(name)) {
+        const { operands, targetDir, noTargetDir } = extractOperands(args);
+        const sources = targetDir !== null ? operands : operands.length >= 2 ? operands.slice(0, -1) : [];
+        const dest = targetDir ?? (operands.length >= 2 ? operands[operands.length - 1]! : operands[0] ?? null);
+        if (dest !== null) {
+          const destDenial = isDeniedTarget(dest, currentDir, noTargetDir);
+          if (destDenial !== null) return destDenial;
+          if (!noTargetDir && (targetDir !== null || dest.endsWith("/") || isExistingDir(dest, currentDir))) {
+            for (const src of sources) {
+              const placed = isDeniedTarget(join(dest, basename(src)), currentDir, true);
+              if (placed !== null) return placed;
+            }
+          }
+        }
+      } else if (["tee", "touch", "truncate", "mkdir"].includes(name)) {
+        const { operands } = extractOperands(args);
+        for (const target of operands) {
+          const denial = isDeniedTarget(target, currentDir, false);
+          if (denial !== null) return denial;
+        }
+      } else if (name === "dd") {
+        for (const arg of args) {
+          if (arg.literal && arg.text.startsWith("of=")) {
+            const denial = isDeniedTarget(arg.text.slice(3), currentDir, false);
+            if (denial !== null) return denial;
+          }
+        }
+      } else if (name === "sed" && args.some((arg) => arg.literal && (arg.text === "-i" || arg.text.startsWith("-i")))) {
+        const { operands } = extractOperands(args);
+        for (const target of operands.slice(1)) {
+          const denial = isDeniedTarget(target, currentDir, false);
+          if (denial !== null) return denial;
+        }
+      }
+      return null;
+    };
+
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i] as Word;
+      if (!token.operator) {
+        segment.push(token);
+        continue;
+      }
+      if (/^(?:>|>>|<>)$/.test(token.text)) {
+        if (/^\d+$/.test(segment.at(-1)?.text ?? "")) segment.pop();
+        const target = tokens[i + 1];
+        if (target?.literal) {
+          const denial = isDeniedTarget(target.text, currentDir, false);
+          if (denial !== null) return denial;
+        }
+        i += 1;
+      } else if (/^[<>]/.test(token.text)) {
+        if (/^\d+$/.test(segment.at(-1)?.text ?? "")) segment.pop();
+        i += 1;
+      } else if (token.text === "(") {
+        const denial = checkSegment();
+        if (denial !== null) return denial;
+        dirStack.push(currentDir);
+      } else if (token.text === ")") {
+        const denial = checkSegment();
+        if (denial !== null) return denial;
+        const parent = dirStack.pop();
+        if (parent !== undefined) currentDir = parent;
+      } else {
+        const denial = checkSegment();
+        if (denial !== null) return denial;
+      }
+    }
+    return checkSegment();
+  };
+
+  return visit(command, cwd, 0);
 };
 
 export const guardShellRequest = (input: {
@@ -344,6 +652,9 @@ export const guardShellRequest = (input: {
 }): Record<string, unknown> => {
   const request = normalizeShellRequest(input.vendor, input.raw, input.clone);
   if (!request || !/^[1-9][0-9]*$/.test(input.env.COORD_ISSUE ?? "")) return shellGuardResponse(input.vendor);
+  if (input.vendor === "copilot" && request.malformed) {
+    return shellGuardResponse("copilot", "Copilot shell tool arguments could not be parsed; failing closed.");
+  }
   const deadline = Date.now() + 5000;
   for (const call of staticGitCalls(request.command, request.cwd, input.env)) {
     const remaining = deadline - Date.now();
@@ -374,6 +685,10 @@ export const guardShellRequest = (input: {
       }
     } catch { input.warn?.("denial could not be recorded; do not infer verified coverage"); }
     return shellGuardResponse(input.vendor, reason);
+  }
+  if (input.vendor === "copilot") {
+    const protectedDenial = copilotProtectedWriteDenial(request.command, request.cwd, input.clone, input.env);
+    if (protectedDenial !== null) return shellGuardResponse("copilot", protectedDenial);
   }
   return shellGuardResponse(input.vendor);
 };

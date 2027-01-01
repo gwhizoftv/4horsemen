@@ -189,7 +189,7 @@ your existing config, retaining that agent's existing launcher and root.
 
 Font sizes are integers from 6 through 72. Each agent inherits any omitted
 font field independently. Choose Basic, Grass, Pro, Ocean, Red Sands, Claude 1,
-Codex 1, Cursor 1, Gemini 1, Grok 1, Muse 1 or OpenCode 1. An omitted theme
+Codex 1, Cursor 1, Gemini 1, Grok 1, Muse 1, OpenCode 1 or Copilot 1. An omitted theme
 uses a matching `terminalProfile` name, then the agent default. Custom Apple
 profile names still work in Terminal mode. Only Terminal mode syncs profiles
 or checks Apple preferences.
@@ -682,6 +682,93 @@ this integration's tests. Launcher, model transport, and owner sends are tested
 with isolated stubs; provider authentication and live TUI behavior remain an
 owner-attended smoke check.
 
+### GitHub Copilot CLI
+
+GitHub Copilot CLI (`copilot`) is an opt-in participant; the default roster
+(`DEFAULT_AGENTS`) does not include it. Install Copilot CLI first
+([installation docs](https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli)),
+sign in with `copilot login`, and include `copilot` explicitly when onboarding
+or installing:
+
+```sh
+copilot login
+coord onboard /path/to/app --agents codex,claude,copilot
+```
+
+- **Sign-in isolation (`--github-account`):** `start-copilot.sh` verifies the
+  workspace's selected GitHub account before launch and then unsets `GH_TOKEN`,
+  `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, and `GITHUB_ENTERPRISE_TOKEN` before
+  starting Copilot so Copilot uses its own `copilot login` (or explicit
+  `COPILOT_GITHUB_TOKEN`). Repo `gh` commands invoked by Copilot resolve the
+  workspace account's token on demand through the untracked `.coord/bin/gh`
+  wrapper (leaving `gh auth` untouched), and `COPILOT_DISABLE_LOGIN_SHELL_ENV=1`
+  prevents Copilot's login-shell capture from clobbering `.coord/bin` on `PATH`
+  or re-injecting repo tokens.
+- **Concrete frozen model:** Before starting an issue with Copilot, configure a
+  concrete model id (never `"auto"` and never omitted) in workspace
+  `config.json` (`agents[].model`), `COPILOT_MODEL`, or `$COPILOT_HOME/settings.json`
+  (`model`). Pick a model from Copilot's `/model` list that differs from your
+  other agents. Coordination freezes that model in `start.json` and passes it
+  literally with `--model <id>` on initial launch and dead-pane repair even if
+  `config.json` or `$COPILOT_HOME/settings.json` changes later.
+- **Version recording without self-update:** `start-copilot.sh` sets
+  `COPILOT_AUTO_UPDATE=false` and passes `--no-auto-update`. Fresh issue start
+  records `copilot --version` into `start.agentVersions` without running
+  `copilot update`, and stops explicitly if `copilot --version` fails.
+- **Clone-only folder trust & clean removal:** `coord install` adds only the
+  canonical Copilot clone path (never the parent folder) to
+  `$COPILOT_HOME/config.json`'s `trustedFolders` while preserving JSONC `//`
+  comments and unrelated keys, and records `{ configPath, clone }` provenance
+  in clone-local `coord.copilotTrust` only when coord added it. Removing
+  `copilot` from `--agents` or running `coord uninstall` removes only
+  coord-added hooks, wrappers, launcher, and trust (when the active
+  `$COPILOT_HOME/config.json` matches recorded provenance), leaving owner edits
+  and the clone directory intact.
+- **Least-privilege permissions & OS child-process containment:** In automated
+  issue mode, `start-copilot.sh` never passes `--allow-all`, `--allow-all-tools`,
+  `--allow-all-paths`, `--allow-all-urls`, or blanket `--allow-tool=shell`. It
+  scopes `--add-dir` strictly to this agent's completion drop, own responses
+  directory, and issue `inputs`/`worktrees` (never the agent directory or
+  `coord-runtime` root), applies explicit `--deny-tool` rules over read-only
+  coordinator paths and clone enforcement files, and exports
+  `COPILOT_BASH_PATH=.coord/bin/copilot-bash` so every agent shell command and
+  all child processes run inside an OS-enforced least-privilege boundary:
+  `bwrap --ro-bind / /` with read-only masked `coordRoot`/`completesRoot` on
+  Linux (verified on Ubuntu 24.04) and `/usr/bin/sandbox-exec` with
+  `(deny file-write*)` and read-blocked runtime roots on macOS. If Copilot's
+  built-in file reader declines `action.md` or `protocol.md` outside `--add-dir`,
+  `coord next --issue <n>` and `coord next --issue <n> --protocol` provide a
+  read-only fallback without changing default `coord next` output. Manual mode
+  keeps Copilot's default interactive prompts without issue grants or
+  `COPILOT_BASH_PATH`.
+- **Hook exclusivity & preflight:** Coord installs native Copilot hooks
+  (`sessionStart`, `sessionEnd`, `userPromptSubmitted`, `preToolUse`,
+  `postToolUse`, `agentStop`, `errorOccurred`, `permissionRequest`) into
+  untracked `.github/copilot/settings.local.json` (ignored via
+  `/.github/copilot/settings.local.json`). Because Copilot also loads
+  `.claude/settings*.json`, `.github/copilot/settings.json`, and
+  `.github/hooks/*.json`, `coord doctor`, `coord start`, `coord copilot-launch`,
+  and `restoreTerminals()` fail closed if any conflicting/foreign hook,
+  tampered enforcement wrapper/launcher/profile, or unavailable OS sandbox is
+  detected.
+- **Delivery, status & recovery:** Automatic sends wait for Copilot's idle,
+  empty closed `❯` composer box and re-check the pane between typing and
+  `Enter` (never sending `Escape`, never typing over owner drafts, trust
+  dialogs, permission prompts, running turns, or unrecognized layouts; owner
+  `n` / `/steer!` remain available). `coord doctor` checks missing `copilot`,
+  missing/stale sign-in (ignoring `GH_TOKEN`/`GITHUB_TOKEN`, and warning when
+  keychain metadata cannot be verified offline), hook conflicts, wrapper
+  integrity, and host sandbox support. Killing Copilot mid-action projects
+  `gone` and `coord attach` relaunches it with the frozen model to finish the
+  action.
+
+#### Live verification record
+
+| Host | Copilot CLI version | Containment & sandbox | Delivery & recovery | Notes |
+| --- | --- | --- | --- | --- |
+| Ubuntu 24.04 | `GitHub Copilot CLI 1.0.129.` | `bwrap` (`--ro-bind / /`) + `preToolUse` + `.coord/bin/git` verified in isolated tests | Pending live owner consensus run | `unshare --user` blocked by stock AppArmor (`restrict_unprivileged_userns=1`), so `bwrap` is used instead of Copilot's built-in MXC `--sandbox` |
+| macOS | Pending live owner run | `/usr/bin/sandbox-exec` + `preToolUse` + `.coord/bin/git` | Pending live owner consensus run | Record tested version and results after live acceptance run |
+
 ### Grok Build
 
 Grok Build 2.x replaces the Cursor CLI participant. Install it, sign in once with
@@ -772,7 +859,7 @@ To use your own profile, set the agent's `terminalProfile` in the workspace
 bundled profile or copies the first agent's colors for a shared custom name.
 Setup replaces the old defaults Grass for Codex, Pro for Claude, Ocean for
 Cursor and Red Sands for Antigravity with their current profiles. The old
-Basic defaults on Grok, Muse and OpenCode become `Grok 1`, `Muse 1` and `OpenCode 1`. To keep the Basic
+Basic defaults on Grok, Muse, OpenCode and Copilot become `Grok 1`, `Muse 1`, `OpenCode 1` and `Copilot 1`. To keep the Basic
 look on those agents, duplicate Basic in Terminal under another name and use
 that name. Running issues keep their original settings.
 
