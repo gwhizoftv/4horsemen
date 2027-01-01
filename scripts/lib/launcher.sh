@@ -220,7 +220,7 @@ launcher_check_grok() {
 # OpenCode 2.2.2 only accepts --model in its minimal interactive interface.
 # Older versions treat "mini" as a project path. Leave ambiguous launches alone.
 launcher_prepare_opencode() {
-  local output
+  local output warning
   # Scan only this function's copy of argv. A prompt can itself be "mini" or "run".
   while (( $# )); do
     case "$1" in
@@ -230,10 +230,19 @@ launcher_prepare_opencode() {
         shift
         ;;
       --model|--model=*|-m)
-        output="$(launcher_probe "${coord_agent_cmd[@]}" --help)" || return 0
-        if launcher_help_lists "$output" --model; then return 0; fi
-        output="$(launcher_probe "${coord_agent_cmd[@]}" mini --help)" || return 0
-        if launcher_help_lists "$output" --model; then coord_agent_cmd+=(mini); fi
+        if ! output="$(launcher_probe "${coord_agent_cmd[@]}" --help)"; then
+          warning="opencode --help failed or timed out"
+        elif launcher_help_lists "$output" --model; then
+          return 0
+        elif ! output="$(launcher_probe "${coord_agent_cmd[@]}" mini --help)"; then
+          warning="opencode mini --help failed or timed out"
+        elif launcher_help_lists "$output" --model; then
+          coord_agent_cmd+=(mini)
+          return 0
+        else
+          warning="neither opencode nor opencode mini lists --model"
+        fi
+        echo "WARNING: $warning. Passing the model option to opencode unchanged." >&2
         return 0
         ;;
       -*) ;;

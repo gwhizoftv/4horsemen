@@ -637,6 +637,18 @@ const GROK_LAUNCHER_MARKER = "# coord-grok-launcher-v1";
 export const COPILOT_LAUNCHER_MARKER = "# coord-copilot-launcher-v1";
 const COPILOT_LAUNCHER_DIGEST_PREFIX = "# coord-copilot-launcher-v1 sha256=";
 
+/** Only Grok and Copilot already handled --model. Older OpenCode launchers lack the mini fallback. */
+export const launcherSupportsStartSettings = (agent: AgentConfig, launcher: string): boolean => {
+  const needsMarker = agent.effort !== undefined ||
+    (agent.model !== undefined && !isGrokSeat(agent.id) && agent.id !== "copilot");
+  if (!needsMarker) return true;
+  try {
+    return lstatSync(launcher).isFile() && readFileSync(launcher, "utf8").split(/\r?\n/).includes(START_SETTINGS_MARKER);
+  } catch {
+    return false;
+  }
+};
+
 /** True only for an unedited coord-generated Copilot launcher (current or earlier render). */
 export const isUneditedCopilotLauncher = (script: string, expectedRendered?: string): boolean => {
   if (expectedRendered !== undefined && script === expectedRendered) return true;

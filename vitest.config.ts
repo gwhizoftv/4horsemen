@@ -17,6 +17,7 @@ export default defineConfig({
       "test/agentHookSync.test.ts"
     ],
     testTimeout: 15_000,
+    globalSetup: ["./test/support/reclaimTmuxServers.ts"],
     setupFiles: ["./test/support/isolateGitEnvironment.ts", "./test/support/yieldEventLoop.ts"]
   }
 });

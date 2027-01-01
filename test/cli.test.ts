@@ -14,7 +14,8 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
-import { remoteRequest } from "../src/remote.js";
+import { remoteRequest, type RemoteOutcome, type RemoteRun } from "../src/remote.js";
+import { issueIdentity } from "../src/xtermOwnerUi.js";
 import { agentRuntimePaths, coordinatorLog, defaultCompletesRoot, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import { issueCommand } from "../src/issueReport.js";
@@ -45,14 +46,16 @@ import { plainClone } from "./support/plainClones.js";
 import { addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, localProduct, tempDirectory, tempProject } from "./support/installFixture.js";
 import { ensureBuilt, git as fixtureGit, makeLocalProduct, repoRoot, writeDeclaration, type LocalProduct } from "./support/workspaceFixture.js";
 import { createHash } from "node:crypto";
+import { CLEANUP_TIMEOUT, stopTmuxServers, tmuxServers } from "./support/tmuxServers.js";
 import type { AcceptedResponse, BallotBatch } from "../src/state.js";
 
 const roots: string[] = [];
 const productFixtures: LocalProduct[] = [];
-afterEach(() => {
+afterEach(async () => {
+  await stopTmuxServers();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   for (const fixture of productFixtures.splice(0)) fixture.cleanup();
-});
+}, CLEANUP_TIMEOUT);
 
 const responseDigest = (seed: string): string => createHash("sha256").update(seed, "utf8").digest("hex");
 const gitSha = (seed: string): string =>
@@ -810,14 +813,16 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
   writeFileSync(paths.start, JSON.stringify(start));
   writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\nprintf '› \\n'\nexec cat\n");
   const entry = ensureBuilt();
-  const socket = join(mkdtempSync("/tmp/coord-console-"), "tmux");
-  roots.push(resolve(socket, ".."));
-  const env: NodeJS.ProcessEnv = { ...process.env, TMUX: socket + ",1,0", PATH: `${resolve(socket, "..")}:${process.env.PATH}` };
-  for (const name of ["VITEST", "COORD_ISSUE", "COORD_MANUAL"]) Reflect.deleteProperty(env, name);
+  const servers = tmuxServers();
+  const bin = mkdtempSync("/tmp/coord-console-");
+  roots.push(bin);
+  const env: NodeJS.ProcessEnv = { ...process.env, ...servers.env("main"), PATH: `${bin}:${process.env.PATH}` };
+  for (const name of ["VITEST", "COORD_ISSUE", "COORD_MANUAL", "TMUX_PANE"]) Reflect.deleteProperty(env, name);
   // A paused run is checked on GitHub. Keep that off the network.
-  writeFileSync(join(socket, "..", "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const tmux = (...argv: string[]) => spawnSync("tmux", ["-S", socket, "-f", "/dev/null", ...argv], { env, encoding: "utf8" });
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const tmux = (...argv: string[]) => spawnSync("tmux", ["-S", servers.path("main"), "-f", "/dev/null", ...argv], { env, encoding: "utf8" });
   expect(tmux("new-session", "-d", "-s", "sentinel").status).toBe(0);
+  await servers.observe("main");
   try {
     for (const mode of ["quit", "quit-close", "detach", "crash", "complete", "abandon"]) {
       if (mode === "abandon") mutateCursorsState(paths, s => ({ ...s, completed: false, teardown: undefined }));
@@ -826,6 +831,11 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
       child.stdout.on("data", text => { output += text; });
       child.stderr.on("data", text => { output += text; });
       const done = new Promise(resolve => child.once("close", resolve));
+      servers.defer(async () => {
+        child.kill();
+        const force = setTimeout(() => child.kill("SIGKILL"), 1000);
+        try { await done; } finally { clearTimeout(force); }
+      });
       await expect.poll(() => child.exitCode !== null ? output : currentRunner(paths.coordRoot, 1)?.purpose,
         { timeout: 9000 }).toBe("coordinator");
       await expect.poll(() => tmux("capture-pane", "-p", "-t", "coord-1:control").stdout).toContain("coord [? help]");
@@ -864,7 +874,7 @@ it("hosts a paused run on an isolated tmux server, follows redirected output and
       expect(tmux("has-session", "-t", "=sentinel").status).toBe(0);
     }
     expect(readCursorsState(paths).abandoned).toBe(true);
-  } finally { tmux("kill-server"); }
+  } finally { await servers.stop(); }
 }, 45000);
 
 /** Issue 1, stopped with its session still open. Issue 2's solo run would use the same clone. */
@@ -954,14 +964,13 @@ it("abandons by closing only its own agents and reporting the clones it kept", a
   mutateCursorsState(paths, state => ({ ...state, abandoned: false, ownerQuestion: {
     id, kind: "revision-limit", round: 1, allowedAnswers: ["abandon"], createdAt: state.updatedAt
   } }));
+  // Without a coordinator, the detach claim must precede the answer itself.
+  const wipe = claimRunner(f.runtime, 1, "wipe");
+  try { expect(await run("answer", id, "abandon")).toBe(1); } finally { wipe.release(); }
+  expect(errors).toContain(`Nothing closed. Retry coord answer '${id}' abandon --issue 1`);
+  expect(readCursorsState(paths)).toMatchObject({ abandoned: false, ownerQuestion: { id } });
+  expect(detachIssue).toHaveBeenCalledTimes(2);
   expect(await run("answer", id, "abandon")).toBe(0);
-  expect(detachIssue).toHaveBeenCalledTimes(3);
-  // Another command can claim the issue just before abandon does.
-  const { row, release } = claimRunner(f.runtime, 1, "coordinator");
-  release();
-  const claim = vi.spyOn(runners, "claimRunner").mockImplementationOnce(() => { throw new runners.Occupied(row, f.runtime); });
-  try { expect(await run("abandon")).toBe(1); } finally { claim.mockRestore(); }
-  expect(errors).toMatch(/Nothing closed\. Retry coord abandon --issue 1/);
   expect(detachIssue).toHaveBeenCalledTimes(3);
 });
 
@@ -1857,7 +1866,7 @@ esac
     const f = setup();
     const clone = join(f.root, `clone-${id}`);
     mkdirSync(clone);
-    writeFileSync(join(clone, `start-${id}.sh`), "#!/bin/sh\n", { mode: 0o700 });
+    writeFileSync(join(clone, `start-${id}.sh`), "#!/bin/sh\n# coord-start-settings-v1\n", { mode: 0o700 });
     const config = JSON.parse(readFileSync(f.configPath, "utf8"));
     const model = id === "opencode" ? "openrouter/vendor/model:free" : undefined;
     config.agents.push({ id, root: clone, launcher: `start-${id}.sh`, delivery: "pull", model });
@@ -4679,19 +4688,31 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(calls).toEqual(["diagnose", "tick"]); // start-only still diagnoses before its first tick
   });
 
-  it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
+  const primary = { socket: "/tmp/coord-test/ssh-tmux", session: "coord-1", id: "$2", created: "100", server: "123" };
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const decode = (line: string, name: string) => {
+    expect(line).toMatch(new RegExp("^coord-" + name + ": [\\w-]+\\n$"));
+    return JSON.parse(Buffer.from(line.split(" ")[1], "base64url").toString());
+  };
+  // A closed SSH pipe reports the error asynchronously, even on the last write.
+  const lateDisconnect = () => process.nextTick(() => {
+    process.stdout.emit("error", Object.assign(new Error("SSH closed"), { code: "EPIPE" }));
+  });
+
+  it("binds remote-host to the registered manual, new, live or completed run even across replacement", async () => {
     const product = registeredWorkspace({ agents: ["claude", "codex"] });
     generatedFiles(product.clones[1]!, "codex");
     const settings = { id: "codex", model: "gpt-5.4", effort: "high" };
     Object.assign(product.config.agents[1]!, settings);
     product.save(product.config);
     const paths = issueRuntimePaths(product.coordRoot, 1);
-    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
+    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup,
+      null, null, "xterm", undefined, async () => link);
     const open = vi.spyOn(terminal, "openOwnerAgentClients");
     vi.spyOn(terminal, "preflight").mockResolvedValue();
     const ensure = vi.spyOn(terminal, "ensureSession").mockResolvedValue();
-    vi.spyOn(terminal, "remoteLink").mockResolvedValue(link);
+    vi.spyOn(terminal, "primaryIdentity").mockResolvedValue(primary);
     let child: ReturnType<typeof claimRunner> | undefined;
     let disconnected = false;
     const listeners = process.listenerCount("SIGHUP");
@@ -4706,27 +4727,46 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
       return "%32";
     });
-    const launch = async (key: string, agents?: string) => {
+    const launch = async (key: string, agents?: string, replace = false) => {
       const output: string[] = [], diagnostics: string[] = [];
-      const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
-      const argv = ["remote-host", word, ...(agents === undefined ? [] : [Buffer.from(JSON.stringify(agents)).toString("base64url")])];
+      const stdoutListeners = process.stdout.listenerCount("error");
+      const word = encode({ key, product: product.productRoot });
+      const argv = ["remote-host", word, ...(agents === undefined ? [] : [encode(agents)])];
+      const original = replace ? readStartState(paths) : undefined;
+      const other = "https://github.com/example/project/pull/100";
       const result = await runCli(argv, {
         terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
         makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
         io: { stdout: s => {
-          if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
           output.push(s);
+          if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
+          if (s.startsWith("coord-outcome:")) lateDisconnect();
+          if (original && s.startsWith("coord-link:")) {
+            writeFileSync(paths.start, JSON.stringify({ ...original, createdAt: "2020-01-01T00:00:00.000Z" }));
+            mutateCursorsState(paths, state => ({ ...state, publication: { ...state.publication, url: other } }));
+          }
         }, stderr: s => diagnostics.push(s) }
       });
       expect(result, diagnostics.join("")).toBe(0);
       expect(process.listenerCount("SIGHUP")).toBe(listeners);
-      expect(output).toEqual(disconnected ? [] : ["coord-link: " + link + "\n"]);
+      expect(process.stdout.listenerCount("error")).toBe(stdoutListeners);
+      expect(output[0]).toBe("coord-link: " + link + "\n");
+      const completed = key !== "manual" && readCursorsState(paths).completed;
+      expect(decode(output[1], "run")).toEqual({
+        start: key === "manual" ? null : issueIdentity(1, original ?? readStartState(paths)),
+        primary: completed ? null : primary
+      });
+      expect(output).toHaveLength(completed ? 3 : 2);
+      if (completed) {
+        const outcome = decode(output[2], "outcome");
+        expect(outcome.code).toBe(replace ? 4 : 0);
+        expect(outcome.text).not.toContain(other);
+      }
       expect(diagnostics.join("")).not.toMatch(/Could not open owner views|\/launch\//);
     };
     try {
       await launch("manual");
       expect(ensure.mock.lastCall?.[1]).toContainEqual(expect.objectContaining(settings));
-      await launch("manual");
       expect(host).not.toHaveBeenCalled();
       await launch("1", "codex");
       expect(readStartState(paths).originalRoster).toEqual(["codex"]);
@@ -4738,9 +4778,200 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child!.release();
       mutateCursorsState(paths, s => ({ ...s, completed: true }));
       await launch("1");
+      await launch("1", undefined, true);
       expect(host).toHaveBeenCalledTimes(1);
       expect(open).not.toHaveBeenCalled();
     } finally { child?.release(); vi.unstubAllEnvs(); }
+  });
+
+  const noServer = { exitCode: 1, stdout: "", stderr: "no server running" };
+  const watchFixture = async (product = registeredWorkspace()) => {
+    product.save({ ...product.config, pollIntervalMs: 100 });
+    expect(await runCli(["start", "1", "--config", product.configPath, "--coord-runtime", product.coordRoot], {
+      processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
+    })).toBe(0);
+    const paths = issueRuntimePaths(product.coordRoot, 1);
+    const start = issueIdentity(1, readStartState(paths));
+    const listing = vi.fn<ProcessRunner>().mockResolvedValue(noServer);
+    const watch = async (onWait?: () => void, manual = false) => {
+      const request = encode({ key: manual ? "manual" : "1", product: product.productRoot });
+      const run: RemoteRun = { start: manual ? null : start, primary };
+      const stdoutListeners = process.stdout.listenerCount("error");
+      let result: RemoteOutcome | undefined;
+      const errors: string[] = [];
+      const code = await runCli(["remote-watch", request, encode(run)], {
+        processRunner: listing,
+        io: { stderr: line => errors.push(line), stdout: line => {
+          if (line === "\n") {
+            if (!onWait) throw new Error("Unexpected extra poll");
+            onWait();
+          } else {
+            result = decode(line, "outcome");
+            lateDisconnect();
+          }
+        } }
+      });
+      expect(code, errors.join("")).toBe(0);
+      expect(process.stdout.listenerCount("error")).toBe(stdoutListeners);
+      return result;
+    };
+    return { paths, product, listing, watch };
+  };
+
+  it("rejects an agent list on remote-watch before looking up the workspace", async () => {
+    const errors: string[] = [];
+    const request = encode({ key: "1", product: "unused" });
+    const run = encode({ start: "issue-1/created", primary });
+    expect(await runCli(["remote-watch", request, encode("codex"), run], {
+      io: { stderr: line => errors.push(line) }
+    })).toBe(2);
+    expect(errors.join("")).toContain("Invalid remote watch request");
+  });
+
+  it("waits through failed probes and recovery even with the workspace claim listed first", async () => {
+    const { paths, product, listing, watch } = await watchFixture();
+    const root = paths.coordRoot;
+    const url = "https://github.com/example/project/pull/9";
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), postComplete: [{ name: "grade", argv: ["grade"] }] }));
+    mutateCursorsState(paths, state => ({ ...state, paused: true, manualPaused: true }));
+    let owner = claimRunner(root, 1, "coordinator");
+    let workspace: ReturnType<typeof runners.claimWorkspace> | undefined;
+    const readdir = fs.readdirSync;
+    const spy = vi.spyOn(fs, "readdirSync").mockImplementation((dir, options) => {
+      const files = readdir(dir, options);
+      return dir === join(root, "coordinators") ? files.sort().reverse() : files;
+    });
+    syncBuiltinESMExports();
+    listing.mockResolvedValueOnce({ exitCode: 0, stdout: "$2:100:123:coord-1\n", stderr: "" })
+      .mockResolvedValueOnce({ exitCode: 1, stdout: "", stderr: "Permission denied" });
+    let step = 0;
+    try {
+      const outcome = await watch(() => {
+        switch (++step) {
+          case 1: owner.release(); break;
+          case 2:
+            owner = claimRunner(root, 1, "start");
+            workspace = runners.claimWorkspace({ ...product, runtimeRoot: root }, null, "start", { held: owner.tokens });
+            mutateCursorsState(paths, state => ({ ...state, paused: false, manualPaused: false, completed: true,
+              publication: { ...state.publication, url }, teardown: { exitCode: null },
+              postComplete: [{ name: "grade", status: "failed", exitCode: 1, error: null, logPath: null, pid: null }] }));
+            break;
+          case 3: mutateCursorsState(paths, state => ({ ...state, teardown: { exitCode: 2 } })); break;
+          case 4:
+            mutateCursorsState(paths, state => ({ ...state, teardown: {
+              exitCode: 1, refused: [{ agent: "claude", reason: "dirty" }]
+            } }));
+            owner.release();
+            break;
+          default: throw new Error("An unrelated workspace claim blocked completion");
+        }
+      });
+      expect(step).toBe(4);
+      expect(outcome).toMatchObject({ code: 3, text: expect.stringContaining(url) });
+      expect(outcome?.text).toContain("hook 'grade' failed");
+      expect(outcome?.text).toContain("Clone reset refused for claude: dirty");
+      expect(listing.mock.calls[0][0].slice(0, 5)).toEqual(["tmux", "-u", "-S", primary.socket, "list-sessions"]);
+      expect(listing.mock.calls[0][2]).toEqual({ timeoutMs: 2500 });
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+      owner.release();
+      workspace?.release();
+    }
+  });
+
+  it("waits across coordinator shutdown on abandon but exits even if closing the session fails", async () => {
+    const { paths, listing, watch } = await watchFixture();
+    listing.mockResolvedValue({ exitCode: 0, stdout: "$2:100:123:coord-1\n", stderr: "" });
+    const owner = claimRunner(paths.coordRoot, 1, "coordinator");
+    const waiting = vi.fn(lateDisconnect);
+    const stop = vi.spyOn(runners, "stopRunner").mockImplementationOnce(async () => {
+      owner.release(); // The coordinator has exited, but stopRunner has not returned yet.
+      expect(readCursorsState(paths).abandoned).toBe(true);
+      expect(await watch(waiting)).toBeUndefined();
+      return true;
+    });
+    const detachIssue = vi.fn<TerminalBackend["detachIssue"]>().mockRejectedValue(new Error("session still open"));
+    try {
+      const code = await runCli(["abandon", "--issue", "1", "--coord-runtime", paths.coordRoot], {
+        terminalBackend: { ...defaultTerminalBackend, detachIssue }, io: { stdout: vi.fn(), stderr: vi.fn() }
+      });
+      expect(code).toBe(2);
+      expect(waiting).toHaveBeenCalledOnce();
+      expect(detachIssue).toHaveBeenCalledOnce();
+      expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Abandoned") });
+    } finally { stop.mockRestore(); owner.release(); }
+  });
+
+  it("waits for both partial legacy state and a wipe claim in the outer runtime", async () => {
+    const outer = tempDirectory().workspaceRoot;
+    const { paths, watch } = await watchFixture(registeredWorkspace({
+      coordRoot: outer, configPath: join(outer, "workspaces", "myserver", "config.json")
+    }));
+    const start = readStartState(paths);
+    rmSync(paths.start);
+    let wipe: ReturnType<typeof claimRunner> | undefined;
+    const advance = vi.fn(() => {
+      if (!wipe) {
+        wipe = claimRunner(outer, 1, "wipe");
+        rmSync(paths.issueRoot, { recursive: true });
+      } else {
+        wipe.release();
+        // An unrelated flat workspace can reuse the same issue number.
+        mkdirSync(paths.issueRoot);
+        writeFileSync(paths.start, JSON.stringify({ ...start, configPath: join(outer, "config.json") }));
+      }
+    });
+    try {
+      expect(await watch(advance)).toMatchObject({ code: 4, text: expect.stringContaining("removed") });
+      expect(advance).toHaveBeenCalledTimes(2);
+    } finally { wipe?.release(); }
+  });
+
+  it("confirms detach, stalled cleanup, abandonment, replacement and wipe against the original run", async () => {
+    const { paths, listing, watch } = await watchFixture();
+    const root = paths.coordRoot;
+    const reopened = { exitCode: 0, stdout: "$3:110:123:coord-1\n", stderr: "" };
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached.\nResume with coord 1.") });
+    const owner = claimRunner(root, 1, "coordinator");
+    try {
+      listing.mockResolvedValue(reopened);
+      expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached.\nA new session is open. Repeat the same coord remote command") });
+      listing.mockResolvedValue({ exitCode: 0, stdout: "$4:110:123:coord-10\n", stderr: "" });
+      let heartbeats = 0;
+      expect(await watch(() => {
+        expect(++heartbeats).toBe(1);
+        lateDisconnect();
+      })).toBeUndefined();
+      expect(heartbeats).toBe(1);
+    } finally { owner.release(); }
+    mutateCursorsState(paths, state => ({ ...state, completed: true, teardown: { exitCode: null } }));
+    expect(await watch()).toMatchObject({ code: 3, text: expect.stringContaining("cleanup did not finish") });
+    mutateCursorsState(paths, state => ({ ...state, completed: false, abandoned: true }));
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Abandoned") });
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), createdAt: "2020-01-01T00:00:00.000Z" }));
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("replaced") });
+    const wipe = claimRunner(root, 1, "wipe");
+    rmSync(paths.issueRoot, { recursive: true });
+    const releaseWipe = vi.fn(wipe.release);
+    expect(await watch(releaseWipe)).toMatchObject({ code: 4, text: expect.stringContaining("removed") });
+    expect(releaseWipe).toHaveBeenCalledOnce();
+    listing.mockResolvedValue(reopened);
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("removed") });
+
+    // Detach starts after the first ownership read. Only the confirmation sees it.
+    let detach: ReturnType<typeof claimRunner> | undefined;
+    listing.mockResolvedValue(noServer).mockImplementationOnce(async () => {
+      detach = claimRunner(root, null, "detach");
+      return noServer;
+    });
+    const releaseManual = vi.fn(() => detach!.release());
+    try {
+      expect(await watch(releaseManual, true)).toMatchObject({ code: 0, text: expect.stringContaining("Manual mode detached") });
+      expect(releaseManual).toHaveBeenCalledOnce();
+    } finally { detach?.release(); }
+    listing.mockResolvedValue(reopened);
+    expect(await watch(undefined, true)).toMatchObject({ code: 0, text: expect.stringContaining("A new session is open.") });
   });
 
   it("resolves saved remotes without desktop HOME stripping and rejects missing or invalid short forms before SSH", async () => {

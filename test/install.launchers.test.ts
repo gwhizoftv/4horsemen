@@ -270,13 +270,14 @@ const fs = require("node:fs"), args = process.argv.slice(2);
 const probes = process.env.CAPTURE + ".probes";
 if (args.at(-1) === "--help") {
   fs.appendFileSync(probes, args.join(" ") + "\\n");
-  if (process.env.HELP_MODE === "fail") process.exit(1);
+  const mode = process.env.HELP_MODE;
+  if (mode === "fail" || (mode === "fail-mini" && args[0] === "mini")) process.exit(1);
   console.log("Options:");
-  console.log(process.env.HELP_MODE === "old" ? "  -m, --model  model" :
-    args[0] === "mini" ? "  --model, -m string" : "  Use mini with --model to choose a model");
+  console.log(mode === "old" ? "  -m, --model  model" :
+    args[0] === "mini" && mode !== "unsupported" ? "  --model, -m string" : "  Use mini with --model to choose a model");
   process.exit(0);
 }
-fs.writeFileSync(process.env.CAPTURE, JSON.stringify({args, cwd:process.cwd(),
+fs.writeFileSync(process.env.CAPTURE, JSON.stringify({args, cwd:process.cwd(), issue:process.env.COORD_ISSUE,
   update:process.env.OPENCODE_DISABLE_AUTOUPDATE, permission:process.env.OPENCODE_PERMISSION,
   git:require("node:child_process").execFileSync("/bin/sh",["-c","command -v git"],{encoding:"utf8"}).trim(), binary:__filename}));
 `;
@@ -296,9 +297,11 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({args, cwd:process.cwd(),
       { mode: "v2", args: ["--log-level", "info", "run", "--model", model], probes: "" },
       { mode: "v2", args: ["mini", "--model", model], probes: "" },
       { mode: "v2", args: ["--standalone", "--", "--model", model], probes: "" },
-      { mode: "fail", args: ["--model", model], probes: "--help\n" }
+      { mode: "fail", args: ["--model", model], probes: "--help\n", warning: "opencode --help failed or timed out" },
+      { mode: "fail-mini", args: ["--model", model], probes: both, warning: "opencode mini --help failed or timed out" },
+      { mode: "unsupported", args: ["--model", model], probes: both, warning: "neither opencode nor opencode mini lists --model" }
     ];
-    for (const [i, { mode, args, probes, mini }] of cases.entries()) {
+    for (const [i, { mode, args, probes, mini, warning }] of cases.entries()) {
       const fromPath = mode === "old", issue = fromPath ? "" : "17";
       const capture = join(fixture.workspaceRoot, `opencode-${i}.json`);
       const run = spawnSync("/bin/bash", [join(clone, "start-opencode.sh"), ...args], {
@@ -308,10 +311,12 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({args, cwd:process.cwd(),
       });
       expect(run.status, run.stderr).toBe(0);
       expect(run.stdout).toContain("OpenCode agent");
+      if (warning) expect(run.stderr).toContain(`WARNING: ${warning}`);
+      else expect(run.stderr).not.toContain("WARNING:");
       if (issue) expect(run.stdout).toContain(`Completion mailbox: ${join(completesRoot, "issue-17", "opencode")}`);
       const log = capture + ".probes";
       expect(existsSync(log) ? readFileSync(log, "utf8") : "").toBe(probes);
-      expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual({ args: mini ? ["mini", ...args] : args, cwd: realpathSync(clone), update: "1", permission,
+      expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual({ args: mini ? ["mini", ...args] : args, cwd: realpathSync(clone), issue, update: "1", permission,
         git: `${realpathSync(clone)}/.coord/bin/git`, binary: realpathSync(join(fromPath ? pathBin : installedBin, "opencode")) });
     }
     expect(readFileSync(settings, "utf8")).toBe(nativeConfig);

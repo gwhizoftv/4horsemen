@@ -661,8 +661,9 @@ action, turn and receipt identity. They do not record prompts or tool arguments.
 Closing the browser detaches its clients. The coordinator and agents survive.
 The daemon stays while a run is live, a registered issue or manual session is
 open, or a page is connected. Otherwise it exits about 10 seconds later. The
-next open starts it again. After that, `coord N` prints a finished report, and
-`coord remote` opens it in a new page.
+next open starts it again. For an already finished run, `coord N` prints the
+report and `coord remote` prints the outcome without opening a tunnel or
+browser page. Older desktop clients still open the report in a new page.
 Use `coord attach 42` to reconnect. After a failed launch or a five-second
 page timeout, use the printed tmux commands or retry attach. A late page can
 still connect. The browser's `-_xterm-` links and the commands' `-_fallback-`
