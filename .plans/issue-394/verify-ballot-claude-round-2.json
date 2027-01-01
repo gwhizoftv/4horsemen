@@ -1,0 +1,19 @@
+{
+  "actionId": "0edc2440-5de5-4fbe-a4a1-2aa9da6bf537",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "c338acb9a0dd0726c075f7e10a71f0d5973fb4f9f04772f8b57553cafdc2914e",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "All 27 required changes are reflected in the design, file map and tests: leftover cleanup now compares the tmux primary identity before the prompt and under the claim, the recorded pull request is queried directly with its repository and base checked, and dead start claims count as crash evidence, while the earlier dispositions remain accurate and the scope stays within the issue.",
+  "requiredChanges": [],
+  "responseSha256": "59169a9dbd2de5d95b4da382c06dce9aa9fd1dacbc299d05c78b3ae2016eb506",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "cf5ca547497bc58c27137ffabd7f0232dc1530d3",
+    "path": ".plans/issue-394/plan.md"
+  },
+  "round": 2
+}
