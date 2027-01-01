@@ -1,8 +1,9 @@
 # Plan Review — Issue #402
 
-Reviewed bound peer plans:
+Reviewed bound plans:
 - Codex plan: `6fd048ece1634b32d914e3af560d10a7fec83524` (`.plans/issue-402/plan.md`)
 - Claude plan: `1d75b68473080ce48d97193a88724a74033e2925` (`.plans/issue-402/plan.md`)
+- Antigravity plan: `d96338fc5e03ccdd0af7cb284bd77ceb4baaa3c6` (`.plans/issue-402/plan.md`)
 
 ## Findings
 
@@ -70,11 +71,30 @@ Reviewed bound peer plans:
 - **Concrete failure:** Following the planned test list as written would not catch (a) `TmuxController` omitting Copilot's `--effort` during `startSession` or dead-pane repair, (b) `start-grok.sh` or `start-copilot.sh` silently accepting `--effort` in issue mode when `start.json` froze no `effort`, or (c) `renderIssueReport` failing to emit `Starting effort:` (or emitting an empty `Starting models:`) when only `effort` is set.
 - **Smallest correction:** Extend the existing Copilot test in `test/tmux.test.ts`, add absent-saved-effort and malformed-flag assertions to the existing Grok and Copilot launcher tests in `test/install.mailbox.test.ts` and `test/install.launchers.test.ts`, and add an effort-only case to `test/issueReport.test.ts`.
 
+---
+
+### Antigravity plan (`d96338fc5e03ccdd0af7cb284bd77ceb4baaa3c6`)
+
+**Scope, reuse, and self-audit:** Stays within Issue #402, creates zero new files, reuses existing fixtures and schema/launcher/reporting modules, and includes anchored dual-probe OpenCode `mini` detection plus TOML-quoted Codex `-c model_reasoning_effort="..."`. Reviewing it against the same rules surfaces two concrete gaps to address if selected:
+
+#### 1. Blocking — Existing `start-{claude,codex,antigravity,muse}.sh` launchers silently discard `model` and `effort` after upgrade
+- **Plan claim / section:** "Exact File List to be changed or deleted → `src/tmux.ts` and `scripts/lib/launcher.sh`" (relying on docs to remind owners to run `coord install` rather than checking a launcher capability marker).
+- **Rule that must hold:** When `model` or `effort` is configured on an agent whose earlier generated launcher dropped positional arguments (`claude`, `codex`, `antigravity`, `muse`), `resolveAgentLauncher` must fail closed before launch rather than silently starting the CLI with default settings while `start.json` and `coord status` report the configured values.
+- **Concrete failure:** On an upgraded workspace whose clones were not yet refreshed with `coord install`, `start-claude.sh`, `start-codex.sh`, `start-antigravity.sh`, and `start-muse.sh` ignore `"$@"` and exit 0 into the CLI with its default model and effort.
+- **Smallest correction:** Stamp a marker (such as `# coord-start-settings-v1`) in `write_launcher` and check it in `resolveAgentLauncher` when `effort` is set, or when `model` is set on `claude`, `codex`, `antigravity`, or `muse`.
+
+#### 2. Minor — Vendor flag mapping is split across `src/tmux.ts` and `scripts/lib/launcher.sh`, and `launcher_prepare_copilot` should reject duplicate preflight lines and restrict its `model` fallback to manual mode
+- **Plan claim / section:** "Exact File List to be changed or deleted → `src/tmux.ts` and `scripts/lib/launcher.sh`".
+- **Rule that must hold:** Vendor CLI flag translation should live in one place (`scripts/lib/launcher.sh`), and `launcher_prepare_copilot` / `launcher_prepare_grok` should reject duplicate `model=`/`effort=` preflight lines and restrict empty-saved argv fallbacks to manual mode only.
+- **Concrete failure:** Splitting `--reasoning-effort` and `-c model_reasoning_effort=...` into `src/tmux.ts` forces both `src/tmux.ts` and `scripts/lib/launcher.sh` to stay in lockstep on vendor flag spellings and allows unrestricted `"$@"` forwarding on `claude`/`codex`/`antigravity`/`muse`; additionally, retaining Copilot's unguarded `if [[ -n "$supplied" && -z "$model" ]]` in issue mode masks a missing `model=` preflight line.
+- **Smallest correction:** Pass uniform `--model` / `--effort` pairs from `src/tmux.ts`, parse and map them to vendor flags in `scripts/lib/launcher.sh`, reject duplicate preflight lines, and confine Copilot's empty-saved fallback to manual mode.
+
 ## Conclusion
 
-Both peer plans are well-scoped, create no new files, reuse existing schema/launcher/test infrastructure, and independently confirm that OpenCode v2.2.2 rejects bare `opencode --model` and requires `opencode mini --model`. Each plan has three concrete blocking defects that should be fixed before implementation:
+All three bound plans (`6fd048ece1634b32d914e3af560d10a7fec83524`, `1d75b68473080ce48d97193a88724a74033e2925`, `d96338fc5e03ccdd0af7cb284bd77ceb4baaa3c6`) are well-scoped, create no new files, reuse existing schema/launcher/test infrastructure, and independently confirm that OpenCode v2.2.2 rejects bare `opencode --model` and requires `opencode mini --model`. Each plan has concrete blocking defects that should be resolved during plan revision:
 
 - **Codex (`6fd048ece1634b32d914e3af560d10a7fec83524`):** unconditionally prepends `mini` on OpenCode (breaking v1.x and non-leading `--model`/`-m`), lacks a stale-launcher check (allowing existing `start-{claude,codex,antigravity,muse}.sh` launchers to silently ignore `model`/`effort`), and hardcodes closed per-vendor effort enums while leaving Codex `-c` unquoted against TOML type coercion.
 - **Claude (`1d75b68473080ce48d97193a88724a74033e2925`):** routes OpenCode to `mini` without checking `opencode mini --help` or using anchored option-line matching (and only when `$1 == --model`), leaves Copilot's empty-saved `model` fallback active in issue mode while inconsistently rejecting manual-mode `--effort`, and passes unquoted Codex `-c "model_reasoning_effort=$coord_effort"` despite accepting TOML boolean/float keywords in `effort`.
+- **Antigravity (`d96338fc5e03ccdd0af7cb284bd77ceb4baaa3c6`):** lacks the stale-launcher capability marker check in `resolveAgentLauncher`, splits vendor flag mapping between `src/tmux.ts` and `scripts/lib/launcher.sh`, and leaves Copilot's empty-saved `model` fallback unguarded in issue mode.
 
-Combining Claude's launcher capability marker (`# coord-start-settings-v1` checked in `resolveAgentLauncher`) and non-hardcoded effort validation with Codex's strict manual-only Copilot fallback and duplicate-preflight-line rejection — plus anchored dual-probe OpenCode `mini` detection and TOML-quoted Codex `-c "model_reasoning_effort=\"...\""` — resolves every blocking finding cleanly.
+Combining Claude's launcher capability marker (`# coord-start-settings-v1` checked in `resolveAgentLauncher`), single-site vendor flag mapping in `scripts/lib/launcher.sh`, and non-hardcoded effort validation with Codex's strict manual-only Copilot fallback and duplicate-preflight-line rejection — plus Antigravity's anchored dual-probe OpenCode `mini` detection and TOML-quoted Codex `-c "model_reasoning_effort=\"...\""` — resolves every blocking finding cleanly.
