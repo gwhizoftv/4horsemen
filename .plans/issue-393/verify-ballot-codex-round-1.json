@@ -1,0 +1,22 @@
+{
+  "actionId": "72dd9686-9cdf-427e-9a66-16e4e79eded7",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "f68d17ce0d582a831180264b250579ab69d73040b57002dde8a480d8a8a522ab",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The revision accounts for all 27 changes, but the proposed claim lookup can hide a live recovery and the launch path leaves the numeric start identity unspecified across claim release.",
+  "requiredChanges": [
+    "Make the claim check in “When a run has ended” independent of directory order (antigravity#3, codex#1, copilot#6). In src/coordinatorRunner.ts currentRunner prefers a coordinator, then owners[0]. Recovery holds both numbered and workspace-wide start claims. With the same two live records in a synthetic check, presenting the workspace record first returned issue null and reversing them returned 393. Filtering the single result can miss recovery on both checks and publish the old teardown code 2. Select the exact issue before choosing a record, preserving existing callers and the manual workspace check. Add src/coordinatorRunner.ts to the map if needed. Exercise both live claims with the workspace entry first, then release the issue with a new result and verify an unrelated workspace claim alone does not delay it.",
+    "Specify how remote-host retains the original numeric start identity for both live and completed links (codex#2). The proposed callback forwards only the live primary, completedLink has no callback, and remoteReply currently carries only the URL. Looking up start for the first time after the inner command releases its claim can bind a replacement or lose the binding if a wipe intervenes. Capture issueIdentity(issue, start) from runIssue alongside the successful link, including the null-primary completed path, before release. Use subsequent reads only to compare. Extend the CLI fixture to replace the start between registration and observation and assert the original binding survives and no replacement PR is printed."
+  ],
+  "responseSha256": "8560994719ce0c56ad088d1f0134d7484962a8059ded289cca8021e58856ee5e",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "3100a4de035d26266d84e19878de34de8ec26d3a",
+    "path": ".plans/issue-393/plan.md"
+  },
+  "round": 1
+}

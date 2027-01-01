@@ -1,0 +1,19 @@
+{
+  "actionId": "03ca43cd-65fc-43e0-8457-5c0e24987c5e",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f68d17ce0d582a831180264b250579ab69d73040b57002dde8a480d8a8a522ab",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The revision addresses all 27 required changes and every review finding about this plan in its design, file map and tests, and its two rebuttals hold against the code: nothing updates a null cleanup code once no process holds the issue's claim, and the server cannot tell which desktop version called it, so it must still send the page link.",
+  "requiredChanges": [],
+  "responseSha256": "30b63a4dcff2b3ec16202fc670ee73ca97b91754cdcaf4fba949dcfe57276ee4",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "3100a4de035d26266d84e19878de34de8ec26d3a",
+    "path": ".plans/issue-393/plan.md"
+  },
+  "round": 1
+}

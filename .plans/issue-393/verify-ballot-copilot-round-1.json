@@ -1,0 +1,19 @@
+{
+  "actionId": "d996c9ef-ac61-4b80-b4c9-4e42313e9869",
+  "agent": "copilot",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "f68d17ce0d582a831180264b250579ab69d73040b57002dde8a480d8a8a522ab",
+  "issue": 393,
+  "issueSessionId": "issue-393:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "protocolVersion": 2,
+  "rationale": "The revision incorporates every selected-plan ballot requirement and review finding, with a complete file map, durable cleanup and claim gating, exact run/session binding, tracked SSH observation, non-overlapping outcomes, and focused coverage.",
+  "requiredChanges": [],
+  "responseSha256": "0aea081360653bcb196e0554ffd42a6917dce42d23cde7f0b5ca9a1fb4662d09",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "3100a4de035d26266d84e19878de34de8ec26d3a",
+    "path": ".plans/issue-393/plan.md"
+  },
+  "round": 1
+}
