@@ -64,7 +64,7 @@ describe("completion mailbox wiring", () => {
    * aborts, a flag that lands in the wrong order, or a path with a space that
    * splits into two arguments — all of which reach the vendor, not the file.
    */
-  it("passes each harness exactly its own current drop, and nothing in manual mode", () => {
+  it("passes each harness its own issue grants and translates manual settings without grants", () => {
     const fixture = configuredWorkspace({ agents: ["claude", "codex", "antigravity"] });
     // A space in the path: the grant has to survive as one argument.
     const completesRoot = join(fixture.workspaceRoot, "completion mailbox");
@@ -129,16 +129,21 @@ describe("completion mailbox wiring", () => {
     }
 
     // Manual mode: no issue, so no grant — and the harness must still start.
-    for (const [index, agent] of ["claude", "codex"].entries()) {
+    for (const [index, agent] of agents.entries()) {
       const clone = fixture.clones[index]!;
       const manual = join(fixture.workspaceRoot, `${agent}-manual.args`);
-      execFileSync("/bin/bash", [join(clone, `start-${agent}.sh`)], {
-        cwd: clone,
-        env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: manual },
-        stdio: "ignore"
-      });
+      const launcher = join(clone, `start-${agent}.sh`);
+      const env = { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: manual };
+      if (agent === "claude") {
+        expect(spawnSync("/bin/bash", [launcher, "--version"], { cwd: clone, env }).status).toBe(1);
+        expect(existsSync(manual)).toBe(false);
+      }
+      const model = "vendor/model:free'$(ignored)*";
+      const effort = agent === "codex" ? "true" : "high";
+      execFileSync("/bin/bash", [launcher, "--effort", effort, "--model", model], { cwd: clone, env, stdio: "pipe" });
       const args = readFileSync(manual, "utf8").trimEnd();
-      expect(args.split("\n")).toEqual(expected[agent as "claude" | "codex"]);
+      expect(args.split("\n")).toEqual([...expected[agent], "--model", model,
+        ...(agent === "codex" ? ["-c", 'model_reasoning_effort="true"'] : ["--effort", "high"])]);
     }
   });
 
@@ -174,11 +179,20 @@ esac
     fakeGit(bin, { ...registered, "coord.cliEntry": entry });
     writeFileSync(entry, 'console.log("profile=coord-issue-17-grok-0123456789\\nmodel=grok-build");\n');
     const issue = { COORD_ISSUE: "17", COORD_GROK_RUNTIME: "/runtime" };
-    const argv = ["--trust", "--sandbox", "coord-issue-17-grok-0123456789", "--no-alt-screen", "--model", "grok-build", "runtime=unset"];
+    const refused = { status: 1, argv: null };
+    expect(launch(issue, "--effort", "high")).toMatchObject(refused);
+    const saved = "profile=coord-issue-17-grok-0123456789\nmodel=grok-build\neffort=high";
+    writeFileSync(entry, `console.log(${JSON.stringify(saved)});\n`);
+    const argv = ["--trust", "--sandbox", "coord-issue-17-grok-0123456789", "--no-alt-screen", "--model", "grok-build",
+      "--reasoning-effort", "high", "runtime=unset"];
     expect(launch(issue).argv).toEqual(argv);
-    expect(launch(issue, "--model", "grok-build").argv).toEqual(argv);
-    expect(launch(issue, "--model", "another")).toMatchObject({ status: 1, argv: null });
-    expect(launch(issue, "--sandbox", "off")).toMatchObject({ status: 1, argv: null });
+    expect(launch(issue, "--model", "grok-build", "--effort", "high").argv).toEqual(argv);
+    expect(launch(issue, "--model", "another")).toMatchObject(refused);
+    expect(launch(issue, "--effort", "low")).toMatchObject(refused);
+    expect(launch(issue, "--effort", "high", "--effort", "high")).toMatchObject(refused);
+    expect(launch(issue, "--sandbox", "off")).toMatchObject(refused);
+    writeFileSync(entry, `console.log(${JSON.stringify(saved + "\neffort=high")});\n`);
+    expect(launch(issue)).toMatchObject(refused);
     writeFileSync(entry, "process.exit(2);\n");
     expect(launch(issue)).toMatchObject({ status: 1, argv: null });
     writeFileSync(entry, 'console.log("manual");\n');
