@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAction } from "./action.js";
 import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
@@ -55,7 +55,7 @@ import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, r
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
 import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
-import { remote, remoteRequest, remoteUsage } from "./remote.js";
+import { remote, remoteLine, remoteRequest, remoteUsage, type RemoteOutcome } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror, hermeticGitEnv } from "./mirror.js";
@@ -100,7 +100,8 @@ import {
   replaceCursor,
   verifyPhaseSchema,
   type CoordinatorConfig,
-  type CursorsState
+  type CursorsState,
+  type StartState
 } from "./state.js";
 import { type WorkflowProfile } from "./steps.js";
 import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpublishedBatches,
@@ -122,7 +123,8 @@ import {
   workspaceLocationFromConfig,
   type WorkspaceLocation
 } from "./workspace.js";
-import { issueCommand, renderIssueReport } from "./issueReport.js";
+import { issueCommand, renderIssueReport, runOutcome } from "./issueReport.js";
+import { TMUX_NO_SERVER_PATTERN, type PrimaryIdentity } from "./tmux.js";
 import { shellQuote } from "./agentHookSync.js";
 import { wipeIssue } from "./wipeIssue.js";
 
@@ -148,9 +150,12 @@ const workspaceCommands = { install, onboard, doctor };
 
 type StartedEffects = { cleanup: () => Promise<void>; opened?: OpenOwnerAgentClientsResult };
 
+export type RemoteRunIdentity = { start: string | null; primary: PrimaryIdentity | null };
+
 export type CliDependencies = {
   codexQuota?: CodexQuotaReader;
   remoteReply?: (url: string) => void;
+  remoteRun?: (run: RemoteRunIdentity) => void;
   io?: Partial<CliIo>;
   terminalBackend?: TerminalBackend;
   terminalProfileHost?: TerminalProfileHost | null;
@@ -509,7 +514,7 @@ Use the Coord tab to answer questions. Closing the page keeps work running.
 
 const commandDescriptions: Record<string, string> = {
   start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Example: coord start 161 --product /repository.",
-  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>] or coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>] to open the server page through a private SSH tunnel. Keep this command open while viewing.",
+  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>] or coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>] to open the server page through a private SSH tunnel. It closes the tunnel and reports the outcome when the run ends; Ctrl-C closes only the tunnel.",
   run: "Start or join the coordinator for an existing issue. Example: coord run --issue 161.",
   status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
   resume: "Clear manual pause, or release one named hold; this changes state only unless --run is supplied for a stopped coordinator. Example: coord resume --issue 161 --agent codex --reset-nudge-budget.",
@@ -1282,7 +1287,175 @@ const defaultStartEffects = (backend: TerminalBackend, headless: boolean): NonNu
 
 class LaunchFailure extends Error {}
 
-const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void): NonNullable<CliDependencies["manualUi"]> => async (input) => {
+const isPrimaryIdentity = (value: unknown): value is PrimaryIdentity => {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { session, socket, id, created, server, ...extra } = value as Record<string, unknown>;
+  return Object.keys(extra).length === 0 &&
+    typeof session === "string" && session.length > 0 && !/[\0\r\n:]/.test(session) &&
+    typeof socket === "string" && isAbsolute(socket) && !socket.includes("\0") &&
+    typeof id === "string" && /^\$\d+$/.test(id) &&
+    typeof created === "string" && /^\d+$/.test(created) &&
+    typeof server === "string" && /^\d+$/.test(server);
+};
+
+const parseRemoteRun = (word: string, key: string): RemoteRunIdentity => {
+  if (!/^[\w-]+$/.test(word)) throw new Error("Invalid remote run");
+  const parsed = JSON.parse(Buffer.from(word, "base64url").toString()) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid remote run");
+  const { start, primary, ...extra } = parsed as Record<string, unknown>;
+  if (Object.keys(extra).length > 0) throw new Error("Invalid remote run");
+  if (key === "manual") {
+    if (start !== null || !isPrimaryIdentity(primary)) throw new Error("Invalid remote run");
+    return { start: null, primary };
+  }
+  if (typeof start !== "string" || !start || (primary !== null && !isPrimaryIdentity(primary))) {
+    throw new Error("Invalid remote run");
+  }
+  return { start, primary };
+};
+
+type PrimaryProbe = "open" | "reopened" | "gone" | "unknown";
+
+const probeRemotePrimary = async (
+  primary: PrimaryIdentity,
+  processRunner: ProcessRunner,
+  cwd: string,
+  env: NodeJS.ProcessEnv
+): Promise<PrimaryProbe> => {
+  let result;
+  try {
+    result = await processRunner(
+      ["tmux", "-u", "-S", primary.socket, "list-sessions", "-F", "#{session_id}:#{session_created}:#{pid}:#{session_name}"],
+      cwd,
+      { timeoutMs: 2500, env }
+    );
+  } catch {
+    return "unknown";
+  }
+  if (result.exitCode !== 0) {
+    return TMUX_NO_SERVER_PATTERN.test(result.stderr) ? "gone" : "unknown";
+  }
+  const trimmed = result.stdout.trimEnd();
+  if (!trimmed) return "unknown";
+  let sawName = false;
+  for (const row of trimmed.split("\n")) {
+    const match = /^(\$\d+):(\d+):(\d+):([^:\r\n]+)$/.exec(row);
+    if (!match) return "unknown";
+    const [, id, created, server, name] = match;
+    if (name !== primary.session) continue;
+    if (id === primary.id && created === primary.created && server === primary.server) return "open";
+    sawName = true;
+  }
+  return sawName ? "reopened" : "gone";
+};
+
+const manualDetachedOutcome: RemoteOutcome = {
+  code: 0,
+  text: "Manual mode: Detached.\nAny refused clone resets are listed where coord detach manual ran."
+};
+
+const inspectRemoteRunOnce = async (
+  resolution: StartResolution,
+  cwd: string,
+  key: string,
+  run: RemoteRunIdentity,
+  io: CliIo,
+  processRunner: ProcessRunner
+): Promise<RemoteOutcome | null> => {
+  if (key === "manual") {
+    if (!run.primary) return null;
+    let claimLive: boolean;
+    try {
+      // No issue has number 0, so currentRunner(root, 0) matches only workspace-wide claims.
+      claimLive = currentRunner(resolution.runtimeRoot, 0) !== undefined;
+    } catch {
+      return null;
+    }
+    const session = await probeRemotePrimary(run.primary, processRunner, cwd, io.env);
+    if (session === "reopened" || (session === "gone" && !claimLive)) return manualDetachedOutcome;
+    return null;
+  }
+  const issue = parseIssue(key);
+  let paths: IssueRuntimePaths | null;
+  try {
+    paths = existingIssueRuntime(resolution, issue);
+  } catch {
+    return null;
+  }
+  let claimLive: boolean;
+  try {
+    const owner = currentRunner(paths?.coordRoot ?? resolution.runtimeRoot, issue);
+    claimLive = owner !== undefined && owner.issue === issue;
+  } catch {
+    return null;
+  }
+  let startState: StartState | null = null;
+  let cursorsState: CursorsState | null = null;
+  let runtimeMissing = false;
+  if (paths === null) {
+    runtimeMissing = true;
+  } else {
+    try {
+      startState = readStartState(paths);
+      cursorsState = readCursorsState(paths);
+    } catch (error) {
+      if (
+        (error as NodeJS.ErrnoException).code === "ENOENT" &&
+        !existsSync(paths.start) &&
+        !existsSync(paths.cursors)
+      ) {
+        runtimeMissing = true;
+      } else {
+        return null;
+      }
+    }
+  }
+  if (startState !== null && issueIdentity(issue, startState) !== run.start) {
+    return { code: 4, text: `Issue ${issue}: Replaced by a new run.` };
+  }
+  const finished = cursorsState !== null && (cursorsState.completed || cursorsState.abandoned);
+  let session: PrimaryProbe | null = null;
+  if (!finished && startState !== null && cursorsState !== null && run.primary !== null) {
+    session = await probeRemotePrimary(run.primary, processRunner, cwd, io.env);
+    if (session === "reopened") return runOutcome(startState, cursorsState);
+  }
+  if (claimLive) return null;
+  if (startState !== null && cursorsState !== null && (cursorsState.abandoned || cursorsState.completed)) {
+    return runOutcome(startState, cursorsState);
+  }
+  if (startState !== null && cursorsState !== null && run.primary !== null && session === "gone") {
+    return runOutcome(startState, cursorsState);
+  }
+  if (runtimeMissing) {
+    if (run.primary === null) return { code: 4, text: `Issue ${issue}: Removed.` };
+    const removedSession = await probeRemotePrimary(run.primary, processRunner, cwd, io.env);
+    if (removedSession === "gone" || removedSession === "reopened") {
+      return { code: 4, text: `Issue ${issue}: Removed.` };
+    }
+  }
+  return null;
+};
+
+const confirmRemoteRunEnded = async (
+  resolution: StartResolution,
+  cwd: string,
+  key: string,
+  run: RemoteRunIdentity,
+  io: CliIo,
+  processRunner: ProcessRunner
+): Promise<RemoteOutcome | null> => {
+  const first = await inspectRemoteRunOnce(resolution, cwd, key, run, io, processRunner);
+  if (!first) return null;
+  const second = await inspectRemoteRunOnce(resolution, cwd, key, run, io, processRunner);
+  if (!second || second.code !== first.code || second.text !== first.text) return null;
+  return second;
+};
+
+const defaultManualUi = (
+  backend: TerminalBackend,
+  reply?: (url: string) => void,
+  onRun?: (run: RemoteRunIdentity) => void
+): NonNullable<CliDependencies["manualUi"]> => async (input) => {
   const terminal = backend.create({ ...terminalWorkspace(input), root: input.root, settings: input.settings });
   await terminal.preflight(input.agents);
   terminal.beginManualCapture?.();
@@ -1297,7 +1470,10 @@ const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void
     if (problems.length) throw new LaunchFailure(problems.join("\n"));
     if (opened) return { ...opened, pending };
     if (!terminal.remoteLink || !reply) throw new LaunchFailure("Remote viewer unavailable");
-    reply(await terminal.remoteLink("manual", input.agents));
+    let primary: PrimaryIdentity | null = null;
+    const url = await terminal.remoteLink("manual", input.agents, false, registered => { primary = registered; });
+    if (primary) onRun?.({ start: null, primary });
+    reply(url);
     return { status: "opened", count: 0 };
   } finally { await terminal.closeCapture?.(); }
 };
@@ -1426,7 +1602,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     (dependencies.makeRunLoop === undefined
       ? defaultStartEffects(terminalBackend, !!reply)
       : async () => ({ cleanup: async () => undefined }));
-  const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend, reply);
+  const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend, reply, dependencies.remoteRun);
   const setup = { ...workspaceCommands, ...dependencies.workspaceCommands };
   const sessionExists =
     dependencies.sessionExists ??
@@ -1835,7 +2011,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (!reply || !terminal.remoteLink) throw new Error("Remote viewer unavailable");
       await recoverCompletion(latest);
       if (!currentState().completed) throw new Error("Issue completion changed.");
-      reply(await terminal.remoteLink(issue, start.agents, true));
+      const url = await terminal.remoteLink(issue, start.agents, true);
+      dependencies.remoteRun?.({ start: issueIdentity(issue, start), primary: null });
+      reply(url);
       return 0;
     };
     // The live primary may disappear during recovery or link registration.
@@ -1853,9 +2031,11 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       const latest = currentState();
       if (latest.completed) return completedLink(latest);
       const agents = start.agents.filter(agent => latest.activeRoster.includes(agent.id));
+      let primary: PrimaryIdentity | null = null;
       let url;
-      try { url = await terminal.remoteLink(issue, agents, false); }
+      try { url = await terminal.remoteLink(issue, agents, false, registered => { primary = registered; }); }
       catch (error) { return linkAfterCompletion(error); }
+      if (primary) dependencies.remoteRun?.({ start: issueIdentity(issue, start), primary });
       reply(url);
       return 0;
     };
@@ -2190,18 +2370,65 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       process.stderr.on("error", ignore);
       try {
         if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}. Check the server path and run coord onboard ${shellQuote(cwd)}.`);
-        return await runCli(
+        let capturedRun: RemoteRunIdentity | undefined;
+        const code = await runCli(
           [key, "--product", cwd, "--owner-ui", "xterm", ...(agents === undefined ? [] : ["--agents", agents])],
           {
             ...dependencies,
             io: { ...io, cwd, stdout: message => send(io.stderr, message), stderr: message => send(io.stderr, message) },
+            remoteRun: run => { capturedRun = run; },
             remoteReply: url => send(io.stdout, "coord-link: " + url + "\n")
           }
         );
+        if (code === 0 && capturedRun) {
+          send(io.stdout, remoteLine("coord-run", capturedRun));
+          let resolution: StartResolution | null = null;
+          try { resolution = resolveStart({ positionals: [], flags: new Map([["product", cwd]]) }, io); }
+          catch { /* Workspace unreadable; watch will retry. */ }
+          if (resolution) {
+            const ended = await confirmRemoteRunEnded(resolution, cwd, key, capturedRun, io, runner);
+            if (ended) send(io.stdout, remoteLine("coord-outcome", ended));
+          }
+        }
+        return code;
       } finally {
         process.off("SIGHUP", ignore);
         process.stdout.off("error", ignore);
         process.stderr.off("error", ignore);
+      }
+    }
+    if (command === "remote-watch") {
+      if (rest.length !== 2) throw new Error("Invalid remote watch");
+      const { key, product } = remoteRequest([rest[0]!]);
+      const run = parseRemoteRun(rest[1]!, key);
+      const cwd = resolve(io.env.HOME ?? homedir(), product);
+      if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}.`);
+      const resolution = resolveStart({ positionals: [], flags: new Map([["product", cwd]]) }, io);
+      const intervalMs = Math.min(resolution.config.pollIntervalMs, 3000);
+      const stop = new AbortController();
+      const abort = () => stop.abort();
+      const signals = ["SIGINT", "SIGHUP", "SIGTERM"] as const;
+      for (const signal of signals) process.on(signal, abort);
+      process.stdout.on("error", abort);
+      const write = (message: string): boolean => {
+        try { io.stdout(message); return true; }
+        catch { stop.abort(); return false; }
+      };
+      try {
+        while (!stop.signal.aborted) {
+          const ended = await confirmRemoteRunEnded(resolution, cwd, key, run, io, runner);
+          if (ended) {
+            write(remoteLine("coord-outcome", ended));
+            return 0;
+          }
+          if (!write("\n")) return 0;
+          if (stop.signal.aborted) return 0;
+          await wait(intervalMs, undefined, { signal: stop.signal }).catch(() => undefined);
+        }
+        return 0;
+      } finally {
+        for (const signal of signals) process.off(signal, abort);
+        process.stdout.off("error", abort);
       }
     }
     const analyticsRoots: string[] = [];

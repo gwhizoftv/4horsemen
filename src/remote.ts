@@ -13,6 +13,31 @@ export const remoteUsage =
   "   or: coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>]";
 
 export type RemoteOptions = { agents?: string; saved?: boolean };
+export type RemoteOutcome = { code: number; text: string };
+
+export function remoteLine(name: string, value: unknown): string {
+  return `${name}: ${Buffer.from(JSON.stringify(value)).toString("base64url")}\n`;
+}
+
+function readTaggedWord(stdout: string, name: string): string | undefined {
+  const prefix = `${name}: `;
+  const matches = stdout.split(/\r?\n/).filter(line => line.startsWith(prefix)).map(line => line.slice(prefix.length));
+  return matches.length === 1 && /^[\w-]+$/.test(matches[0]!) ? matches[0] : undefined;
+}
+
+function readOutcome(stdout: string): RemoteOutcome | undefined {
+  const encoded = readTaggedWord(stdout, "coord-outcome");
+  if (!encoded) return undefined;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, "base64url").toString()) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const { code, text } = parsed as { code: unknown; text: unknown };
+    if (typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 255 && typeof text === "string") {
+      return { code, text };
+    }
+  } catch { /* Ignore malformed outcome lines. */ }
+  return undefined;
+}
 
 function request(key: unknown, product: unknown, agents?: unknown) {
   if (typeof key !== "string" || !/^(manual|[1-9]\d*)$/.test(key)) throw new Error("Expected an issue number or manual.");
@@ -61,7 +86,12 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
   const stop = (signal: NodeJS.Signals) => abort.abort(signal);
   const signals = ["SIGINT", "SIGHUP", "SIGTERM"] as const;
   for (const signal of signals) process.on(signal, stop);
-  const ssh = (args: string[], shell?: "login" | "fallback") => new Promise<{ ok: boolean; status: number | null; stdout: string; stderr: string }>(resolve => {
+  type SshResult = { ok: boolean; status: number | null; stdout: string; stderr: string };
+  type WatchHandle = {
+    result?: SshResult;
+    stop: () => Promise<SshResult>;
+  };
+  const ssh = (args: string[], shell?: "login" | "fallback") => new Promise<SshResult>(resolve => {
     const child = spawn("ssh", args, { env: io.env, stdio: shell ? ["ignore", "pipe", "pipe"] : "ignore" });
     let stdout = "", stderr = "", pending = "";
     const kill = () => { child.kill("SIGKILL"); };
@@ -74,7 +104,7 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
       if (shell === "login" && !started &&
           /^(?:\/\S*\/)?-?bash: (?:cannot set terminal process group \(-?\d+\): .+|no job control in this shell)$/.test(line)) return;
       if (!line.trim() || line.includes(marker) || line.includes(missing) ||
-          /coord-link:|\/launch\/|[a-f0-9]{64}/i.test(line)) return;
+          /coord-link:|coord-run:|coord-outcome:|\/launch\/|[a-f0-9]{64}/i.test(line)) return;
       io.stderr(`${host}: ${line}\n`);
     };
     child.stdout?.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
@@ -93,23 +123,76 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
       resolve({ ok: code === 0, status: code, stdout, stderr });
     });
   });
+  const sshWatch = (args: string[]): WatchHandle => {
+    const child = spawn("ssh", args, { env: io.env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", pending = "";
+    const kill = () => { child.kill("SIGKILL"); };
+    let timer = setTimeout(kill, 20000);
+    const resetTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(kill, 20000);
+    };
+    child.stdout.setEncoding("utf8").on("data", chunk => {
+      resetTimer();
+      const lines = (pending + chunk).split(/\r?\n/);
+      pending = lines.pop()!;
+      for (const line of lines) {
+        if (line.trim()) stdout += line + "\n";
+      }
+      if (stdout.length > 262_144) stdout = stdout.slice(-262_144);
+    });
+    child.stderr.resume();
+    abort.signal.addEventListener("abort", kill);
+    child.once("error", () => { /* close follows spawn failure */ });
+    const handle: WatchHandle = {
+      stop: () => {
+        if (!handle.result) kill();
+        return done;
+      }
+    };
+    const done = new Promise<SshResult>(resolve => {
+      child.once("close", code => {
+        clearTimeout(timer);
+        if (pending.trim()) stdout += pending + "\n";
+        abort.signal.removeEventListener("abort", kill);
+        handle.result = { ok: code === 0, status: code, stdout, stderr: "" };
+        resolve(handle.result);
+      });
+    });
+    return handle;
+  };
   const connect = (...extra: string[]) => ssh(["-f", "-N", "-M", "-S", socket, "-o", "ControlPersist=no",
     "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=10", "-o", "ServerAliveCountMax=3",
     "-o", "ExitOnForwardFailure=yes", ...extra, host]);
   const control = (op: string, ...extra: string[]) => ssh(["-S", socket, "-O", op, ...extra, host]);
-  const run = (login: boolean) => {
+  const remoteCommand = (login: boolean, subcommand: string) => {
     const fallback = login ? "" : 'p=$(tmux show-environment -g PATH 2>/dev/null); p=${p#PATH=}; PATH="$HOME/.local/bin:${p:+$p:}$PATH"; export PATH; ';
-    // Only signal startup after lookup. Once remote-host runs, even its exit 127 must never cause a retry.
+    // Only signal startup after lookup. Once coord runs, even its exit 127 must never cause a retry.
     const script = `${fallback}command -v coord >/dev/null || { echo ${missing} >&2; exit 127; }; ` +
-      `echo ${marker} >&2; exec coord remote-host ${remoteArgs}`;
+      `echo ${marker} >&2; exec coord ${subcommand}`;
     const command = "exec sh -c " + shellQuote(script);
-    return ssh(["-S", socket, host, login ? 'exec "$SHELL" -lic ' + shellQuote(command) : command], login ? "login" : "fallback");
+    return login ? 'exec "$SHELL" -lic ' + shellQuote(command) : command;
   };
+  const run = (login: boolean, subcommand = `remote-host ${remoteArgs}`) =>
+    ssh(["-S", socket, host, remoteCommand(login, subcommand)], login ? "login" : "fallback");
   const connectionError = `Cannot connect to ${host}. Check that ssh ${host} works.`;
+  let watch: WatchHandle | undefined;
+  let ended: RemoteOutcome | undefined;
+  const stopWatch = async (): Promise<RemoteOutcome | undefined> => {
+    const current = watch;
+    if (!current) return undefined;
+    watch = undefined;
+    const seen = await current.stop();
+    return readOutcome(seen.stdout);
+  };
   try {
     if (!(await connect()).ok) throw new Error(connectionError);
+    let usedLogin = true;
     let result = await run(true);
-    if (!result.stderr.includes(marker) && !abort.signal.aborted) result = await run(false);
+    if (!result.stderr.includes(marker) && !abort.signal.aborted) {
+      usedLogin = false;
+      result = await run(false);
+    }
     abort.signal.throwIfAborted();
     if (result.stderr.includes(missing)) throw new Error(`Install coord on ${host} with ${install}`);
     if (!result.stderr.includes(marker)) throw new Error(`Check shell startup files on ${host}. ${connectionError}`);
@@ -122,6 +205,12 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
     }
     const url = links.length === 1 && links[0].startsWith("coord-link: ") ? links[0].slice(12) : "";
     const port = linkPort(url);
+    const runWord = readTaggedWord(result.stdout, "coord-run");
+    const immediate = readOutcome(result.stdout);
+    if (immediate) {
+      ended = immediate;
+      return immediate.code;
+    }
     const tunnel = `127.0.0.1:${port}:127.0.0.1:${port}`;
     if (!(await control("forward", "-L", tunnel)).ok)
       throw new Error(`Cannot use port ${port} on this computer. Close the other coord remote or program using that port.`);
@@ -136,22 +225,48 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
     abort.signal.throwIfAborted();
     if (opened === false) throw new Error("Cannot open a browser on this computer. Check the desktop opener.");
     if (opened === undefined) void opening.then(ok => {
-      if (!ok && !abort.signal.aborted)
+      if (!ok && !abort.signal.aborted && !ended)
         io.stderr(`The browser opener exited unsuccessfully. The tunnel to ${host} is still open. If no page appeared, press Ctrl-C and run the command again.\n`);
     });
     io.stdout(`Tunnel open to ${host} on port ${port}. Ctrl-C closes the tunnel.\n`);
+    let warned = false;
+    const follow = () => {
+      if (!runWord || watch || abort.signal.aborted) return;
+      // ProxyCommand=false forces ssh to use only the live ControlMaster and exit 255 otherwise.
+      watch = sshWatch(["-S", socket, "-o", "ProxyCommand=false", host, remoteCommand(usedLogin, `remote-watch ${word} ${runWord}`)]);
+    };
+    const finish = async (outcome: RemoteOutcome) => {
+      ended = outcome;
+      io.stdout("The run has ended. Closing the connection.\n");
+      await wait(3000, undefined, { signal: abort.signal }).catch(() => undefined);
+      return outcome.code;
+    };
+    follow();
     let lost = false;
     while (!abort.signal.aborted) {
       await wait(3000, undefined, { signal: abort.signal });
-      if ((await control("check")).ok) { lost = false; continue; }
+      const seen = watch?.result;
+      if (seen) {
+        watch = undefined;
+        const outcome = readOutcome(seen.stdout);
+        if (outcome) return await finish(outcome);
+        if (!warned && seen.status !== null && seen.status !== 255) {
+          warned = true;
+          io.stderr(`Cannot read run state from ${host}. Still trying; Ctrl-C closes the tunnel.\n`);
+        }
+      }
+      if ((await control("check")).ok) { lost = false; follow(); continue; }
       // An interrupted check says nothing about the master. Keep its socket for -O exit.
       abort.signal.throwIfAborted();
+      const outcome = await stopWatch();
+      if (outcome) return await finish(outcome);
       if (!lost) io.stdout(`Lost the connection to ${host}. Reconnecting.\n`);
       lost = true;
       rmSync(socket, { force: true });
       if (!abort.signal.aborted && (await connect("-o", "BatchMode=yes", "-L", tunnel)).ok) {
         lost = false;
         io.stdout(`Reconnected to ${host}.\n`);
+        follow();
       }
     }
   } catch (error) {
@@ -160,9 +275,13 @@ export async function remote(args: string[], io: CliIo, options: RemoteOptions =
       return 1;
     }
   } finally {
+    await stopWatch();
     await control("exit");
     rmSync(dir, { recursive: true, force: true });
     for (const signal of signals) process.off(signal, stop);
+    if (ended) {
+      io.stdout(`Closed the connection to ${host}.\n${ended.text}${ended.text.endsWith("\n") ? "" : "\n"}`);
+    }
   }
   return abort.signal.reason === "SIGINT" ? 130 : abort.signal.reason === "SIGHUP" ? 129 : 143;
 }

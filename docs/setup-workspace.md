@@ -299,17 +299,42 @@ required. When `remotes` is non-empty and the given name is absent, `coord`
 reports `remote "<name>" is not configured.`
 
 After publication, the page shows the pull request and updates as hooks and
-cleanup finish. If the coordinator stopped, repeating `coord remote` resumes
-unfinished hooks, retries a missing final review comment and completes pending
-cleanup before returning the report. Completed hooks and recorded clone resets
-are skipped. If another issue holds the clones, reopen the report after that
-run stops to resume cleanup. The report lists failed hooks and refused resets.
+cleanup finish. If the coordinator stopped before cleanup finished, repeating
+`coord remote` resumes unfinished hooks, retries a missing final review comment
+and completes pending cleanup, then prints the final outcome in the terminal
+without reopening the browser page. Completed hooks and recorded clone resets
+are skipped. If another issue holds the clones, run `coord remote` again after
+that run stops to finish cleanup and print the updated outcome. The outcome
+lists failed hooks and refused clone resets.
 
-Keep the desktop command running while viewing. It reconnects after a network
-drop. Ctrl-C in the desktop command closes only the tunnel. Run the command
-again to reopen the page. When the new page connects, the earlier one loses
-control. If the local port is busy, close the old tunnel or the program using
-that port and retry.
+`coord remote` stays open while a run is active, paused, held, waiting for the
+owner or running post-completion cleanup, and it keeps reconnecting after a
+temporary network drop. When the run completes and server-side cleanup finishes,
+or when the run is abandoned, detached, replaced or wiped (or manual mode is
+detached), `coord remote` closes the SSH tunnel, removes its temporary socket
+folder, prints the outcome (including the pull request link, completion status,
+and any failed hooks or refused clone resets) and returns to the shell prompt.
+If the run ended while the connection was dropped, it reports that outcome
+after reconnecting.
+
+Exit codes for `coord remote`:
+
+- `0`: completed cleanly, or manual mode was detached.
+- `1` or `2`: connection, startup, tunnel or usage error.
+- `3`: completed, but publication, a post-completion hook, clone reset, cleanup
+  or the final review record needs attention or stopped partway (run `coord <n>`
+  on the server, or rerun `coord remote`, to resume unfinished cleanup).
+- `4`: ended without completing (abandoned, detached, replaced or removed).
+- `129`, `130` or `143`: interrupted by `SIGHUP`, `SIGINT` (Ctrl-C) or `SIGTERM`
+  before an outcome arrived.
+
+Ctrl-C in the desktop command closes only the tunnel and leaves the run working
+on the server; run `coord remote` again to reopen the page. Once `coord remote`
+closes the tunnel after a run completes, reloading the finished browser tab is
+not supported. Against a server running an older `coord` that does not report
+run state, `coord remote` keeps the tunnel open until Ctrl-C. When a second
+page connects to a live run, the earlier page loses control. If the local port
+is busy, close the old tunnel or the program using that port and retry.
 
 Both ends listen on `127.0.0.1`. The browser opens a private file containing a
 single-use link. Never share the page, publish the port or open a firewall

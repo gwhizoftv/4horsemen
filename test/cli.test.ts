@@ -1,4 +1,4 @@
-import { claimRunner, currentRunner, liveRunner, observeRunner, ownsConsole, openRunnerLog, followRunner, stoppedConsole } from "../src/coordinatorRunner.js";
+import { claimRunner, claimWorkspace, currentRunner, liveRunner, observeRunner, ownsConsole, openRunnerLog, followRunner, stoppedConsole } from "../src/coordinatorRunner.js";
 import * as runners from "../src/coordinatorRunner.js";
 import { defaultTerminalBackend } from "../src/terminal.js";
 import { resolveHookBinding } from "../src/hookPolicy.js";
@@ -14,7 +14,8 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
-import { remoteRequest } from "../src/remote.js";
+import { remoteLine, remoteRequest, type RemoteOutcome } from "../src/remote.js";
+import { issueIdentity } from "../src/xtermOwnerUi.js";
 import { agentRuntimePaths, coordinatorLog, defaultCompletesRoot, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import { issueCommand } from "../src/issueReport.js";
@@ -4331,16 +4332,32 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(calls).toEqual(["diagnose", "tick"]); // start-only still diagnoses before its first tick
   });
 
-  it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
+  it("answers remote-host with link, run identity, and immediate outcomes for manual, new, live and completed issues", async () => {
     const product = registeredWorkspace({ agents: ["claude", "codex"] });
     generatedFiles(product.clones[1]!, "codex");
     const paths = issueRuntimePaths(product.coordRoot, 1);
     const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
+    const issuePrimary = { session: terminal.sessionName(1), socket: "/tmp/tmux-test", id: "$1", created: "100", server: "200" };
+    const manualPrimary = { session: terminal.sessionName("manual"), socket: "/tmp/tmux-test", id: "$2", created: "101", server: "200" };
     const open = vi.spyOn(terminal, "openOwnerAgentClients");
     vi.spyOn(terminal, "preflight").mockResolvedValue();
     vi.spyOn(terminal, "ensureSession").mockResolvedValue();
-    vi.spyOn(terminal, "remoteLink").mockResolvedValue(link);
+    vi.spyOn(terminal, "remoteLink").mockImplementation(async (key, _agents, completed, onPrimary) => {
+      if (!completed) onPrimary?.(key === "manual" ? manualPrimary : issuePrimary);
+      return link;
+    });
+    const liveTmuxRunner: ProcessRunner = async (argv) => {
+      if (argv[0] === "tmux") {
+        return {
+          exitCode: 0,
+          stdout: `${issuePrimary.id}:${issuePrimary.created}:${issuePrimary.server}:${issuePrimary.session}\n` +
+            `${manualPrimary.id}:${manualPrimary.created}:${manualPrimary.server}:${manualPrimary.session}\n`,
+          stderr: ""
+        };
+      }
+      return successfulStartGit(argv);
+    };
     let child: ReturnType<typeof claimRunner> | undefined;
     let disconnected = false;
     const listeners = process.listenerCount("SIGHUP");
@@ -4355,39 +4372,323 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
       return "%32";
     });
-    const launch = async (key: string, agents?: string) => {
+    const decodeTagged = <T,>(lines: string[], name: string): T | undefined => {
+      const prefix = `${name}: `;
+      const found = lines.find(line => line.startsWith(prefix));
+      if (!found) return undefined;
+      return JSON.parse(Buffer.from(found.slice(prefix.length).trim(), "base64url").toString()) as T;
+    };
+    const launch = async (key: string, agents?: string, onLink?: () => void) => {
       const output: string[] = [], diagnostics: string[] = [];
       const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
       const argv = ["remote-host", word, ...(agents === undefined ? [] : [Buffer.from(JSON.stringify(agents)).toString("base64url")])];
       const result = await runCli(argv, {
-        terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
+        terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: liveTmuxRunner,
         makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
         io: { stdout: s => {
           if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
           output.push(s);
+          if (s.startsWith("coord-link:")) onLink?.();
         }, stderr: s => diagnostics.push(s) }
       });
       expect(result, diagnostics.join("")).toBe(0);
       expect(process.listenerCount("SIGHUP")).toBe(listeners);
-      expect(output).toEqual(disconnected ? [] : ["coord-link: " + link + "\n"]);
       expect(diagnostics.join("")).not.toMatch(/Could not open owner views|\/launch\//);
+      return output;
     };
     try {
-      await launch("manual");
-      await launch("manual");
+      const manualFirst = await launch("manual");
+      expect(manualFirst).toEqual(["coord-link: " + link + "\n", remoteLine("coord-run", { start: null, primary: manualPrimary })]);
+      const manualSecond = await launch("manual");
+      expect(manualSecond).toEqual(manualFirst);
       expect(host).not.toHaveBeenCalled();
-      await launch("1", "codex");
+      expect(await launch("1", "codex")).toEqual([]);
       expect(readStartState(paths).originalRoster).toEqual(["codex"]);
       expect(disconnected).toBe(true);
       expect(currentRunner(product.coordRoot, 1)?.token).toBe(child!.row.token);
       disconnected = false;
-      await launch("1");
+      const originalIdentity = issueIdentity(1, readStartState(paths));
+      const liveOutput = await launch("1");
+      expect(liveOutput).toEqual([
+        "coord-link: " + link + "\n",
+        remoteLine("coord-run", { start: originalIdentity, primary: issuePrimary })
+      ]);
       child!.release();
-      mutateCursorsState(paths, s => ({ ...s, completed: true }));
-      await launch("1");
+      mutateCursorsState(paths, s => ({
+        ...s,
+        completed: true,
+        teardown: { exitCode: 0 },
+        publication: { ...s.publication, status: "completed", url: "https://github.com/example/app/pull/1" }
+      }));
+      const completedOutput = await launch("1");
+      expect(completedOutput[0]).toBe("coord-link: " + link + "\n");
+      expect(decodeTagged(completedOutput, "coord-run")).toEqual({ start: originalIdentity, primary: null });
+      const completedOutcome = decodeTagged<RemoteOutcome>(completedOutput, "coord-outcome");
+      expect(completedOutcome).toMatchObject({ code: 0 });
+      expect(completedOutcome?.text).toContain("https://github.com/example/app/pull/1");
+
+      // Replace start.json as soon as the link is sent; binding must preserve original identity and report code 4 without new PR.
+      const replacedOutput = await launch("1", undefined, () => {
+        const saved = readStartState(paths);
+        writeFileSync(paths.start, JSON.stringify({ ...saved, createdAt: "2099-01-01T00:00:00.000Z" }));
+        mutateCursorsState(paths, s => ({
+          ...s,
+          publication: { ...s.publication, url: "https://github.com/example/app/pull/999" }
+        }));
+      });
+      expect(decodeTagged(replacedOutput, "coord-run")).toEqual({ start: originalIdentity, primary: null });
+      const replacedOutcome = decodeTagged<RemoteOutcome>(replacedOutput, "coord-outcome");
+      expect(replacedOutcome).toMatchObject({ code: 4 });
+      expect(replacedOutcome?.text).toContain("Replaced by a new run");
+      expect(replacedOutcome?.text).not.toContain("pull/999");
+
       expect(host).toHaveBeenCalledTimes(1);
       expect(open).not.toHaveBeenCalled();
     } finally { child?.release(); vi.unstubAllEnvs(); }
+  });
+
+  it("remote-watch waits for proof across paused, tmux error, and live recovery claims even with reversed claim listing", async () => {
+    const product = registeredWorkspace({ agents: ["codex"] });
+    generatedFiles(product.clones[0]!, "codex");
+    const config = readConfig(product.configPath);
+    product.save(coordinatorConfigSchema.parse({ ...config, pollIntervalMs: 100 }));
+    const paths = issueRuntimePaths(product.coordRoot, 1);
+    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
+    vi.spyOn(terminal, "preflight").mockResolvedValue();
+    vi.spyOn(terminal, "ensureSession").mockResolvedValue();
+    const startErr: string[] = [];
+    expect(await runCli(["start", "1", "--profile", "solo", "--pause", "--product", product.productRoot], {
+      terminalBackend: { ...defaultTerminalBackend, create: () => terminal },
+      processRunner: successfulStartGit,
+      makeRunLoop: () => fakeLoop(paths),
+      io: { stdout: () => undefined, stderr: s => startErr.push(s) }
+    }), startErr.join("")).toBe(0);
+
+    const startState = readStartState(paths);
+    writeFileSync(paths.start, JSON.stringify({ ...startState, postComplete: [{ name: "grade", argv: ["grade"] }] }));
+    const primary = { session: terminal.sessionName(1), socket: "/tmp/tmux-watch-socket", id: "$5", created: "500", server: "600" };
+    const requestWord = Buffer.from(JSON.stringify({ key: "1", product: product.productRoot })).toString("base64url");
+    const runWord = Buffer.from(JSON.stringify({ start: issueIdentity(1, startState), primary })).toString("base64url");
+    const resolution = { runtimeRoot: product.coordRoot, configPath: product.configPath, config: readConfig(product.configPath) };
+    const prUrl = "https://github.com/example/app/pull/42";
+    const failedHook = { name: "grade", status: "failed" as const, exitCode: 3, error: "bad", logPath: "/logs/grade.log", pid: null };
+
+    let coordinatorClaim: ReturnType<typeof claimRunner> | undefined = claimRunner(product.coordRoot, 1, "coordinator");
+    let issueRecoveryClaim: ReturnType<typeof claimRunner> | undefined;
+    let workspaceClaim: ReturnType<typeof claimWorkspace> | undefined;
+    let tmuxMode: "open" | "permission-error" = "open";
+    const tmuxArgvs: string[][] = [];
+    const watchRunner: ProcessRunner = async (argv) => {
+      tmuxArgvs.push([...argv]);
+      if (tmuxMode === "permission-error") return { exitCode: 1, stdout: "", stderr: "Permission denied" };
+      return { exitCode: 0, stdout: `${primary.id}:${primary.created}:${primary.server}:${primary.session}\n`, stderr: "" };
+    };
+
+    const originalReaddir = fs.readdirSync;
+    const readdirSpy = vi.spyOn(fs, "readdirSync").mockImplementation(((...args: Parameters<typeof fs.readdirSync>) => {
+      const entries = originalReaddir(...args);
+      return typeof args[0] === "string" && args[0].endsWith("coordinators") && Array.isArray(entries)
+        ? [...entries].sort().reverse()
+        : entries;
+    }) as typeof fs.readdirSync);
+    syncBuiltinESMExports();
+
+    let step = 0;
+    const out: string[] = [];
+    try {
+      const code = await runCli(["remote-watch", requestWord, runWord], {
+        processRunner: watchRunner,
+        io: {
+          stdout: s => {
+            out.push(s);
+            if (s !== "\n") return;
+            step += 1;
+            if (step === 1) {
+              coordinatorClaim?.release();
+              coordinatorClaim = undefined;
+              tmuxMode = "permission-error";
+            } else if (step === 2) {
+              issueRecoveryClaim = claimRunner(product.coordRoot, 1, "start");
+              workspaceClaim = claimWorkspace(resolution, null, "start", { held: issueRecoveryClaim.tokens });
+              mutateCursorsState(paths, cur => ({
+                ...cur,
+                paused: false,
+                manualPaused: false,
+                completed: true,
+                postComplete: [failedHook],
+                teardown: { exitCode: null },
+                publication: { ...cur.publication, status: "completed", url: prUrl }
+              }));
+            } else if (step === 3) {
+              mutateCursorsState(paths, cur => ({ ...cur, teardown: { exitCode: 2, error: "transient teardown failure" } }));
+            } else if (step === 4) {
+              mutateCursorsState(paths, cur => ({
+                ...cur,
+                teardown: { exitCode: 1, refused: [{ agent: "codex", reason: "unrelated changes" }] }
+              }));
+              issueRecoveryClaim?.release();
+              issueRecoveryClaim = undefined;
+            }
+          },
+          stderr: () => undefined
+        }
+      });
+      expect(code).toBe(0);
+      expect(step).toBe(4);
+      const outcomeLine = out.find(line => line.startsWith("coord-outcome: "));
+      expect(outcomeLine).toBeDefined();
+      const outcome = JSON.parse(Buffer.from(outcomeLine!.slice(15).trim(), "base64url").toString()) as RemoteOutcome;
+      expect(outcome.code).toBe(3);
+      expect(outcome.text).toContain("Post-completion hook 'grade' failed (exit 3)");
+      expect(outcome.text).toContain("Clone reset refused for codex: unrelated changes");
+      expect(outcome.text).toContain(prUrl);
+      expect(tmuxArgvs.length).toBeGreaterThan(0);
+      expect(tmuxArgvs[0]).toEqual(["tmux", "-u", "-S", primary.socket, "list-sessions", "-F", "#{session_id}:#{session_created}:#{pid}:#{session_name}"]);
+    } finally {
+      readdirSpy.mockRestore();
+      syncBuiltinESMExports();
+      workspaceClaim?.release();
+      issueRecoveryClaim?.release();
+      coordinatorClaim?.release();
+    }
+  });
+
+  it("remote-watch reports detach, reopen, stalled cleanup, abandon, replace, wipe, manual endings, and exits cleanly on stdout error", async () => {
+    const product = registeredWorkspace({ agents: ["codex"] });
+    generatedFiles(product.clones[0]!, "codex");
+    product.save(coordinatorConfigSchema.parse({ ...readConfig(product.configPath), pollIntervalMs: 100 }));
+    const paths = issueRuntimePaths(product.coordRoot, 1);
+    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
+    vi.spyOn(terminal, "preflight").mockResolvedValue();
+    vi.spyOn(terminal, "ensureSession").mockResolvedValue();
+    const startErr: string[] = [];
+    expect(await runCli(["start", "1", "--profile", "solo", "--pause", "--product", product.productRoot], {
+      terminalBackend: { ...defaultTerminalBackend, create: () => terminal },
+      processRunner: successfulStartGit,
+      makeRunLoop: () => fakeLoop(paths),
+      io: { stdout: () => undefined, stderr: s => startErr.push(s) }
+    }), startErr.join("")).toBe(0);
+
+    const originalStart = readStartState(paths);
+    const originalIdentity = issueIdentity(1, originalStart);
+    const issuePrimary = { session: terminal.sessionName(1), socket: "/tmp/tmux-endings", id: "$5", created: "500", server: "600" };
+    const manualPrimary = { session: terminal.sessionName("manual"), socket: "/tmp/tmux-endings", id: "$6", created: "501", server: "600" };
+    const issueReq = Buffer.from(JSON.stringify({ key: "1", product: product.productRoot })).toString("base64url");
+    const manualReq = Buffer.from(JSON.stringify({ key: "manual", product: product.productRoot })).toString("base64url");
+    const issueRun = Buffer.from(JSON.stringify({ start: originalIdentity, primary: issuePrimary })).toString("base64url");
+    const manualRun = Buffer.from(JSON.stringify({ start: null, primary: manualPrimary })).toString("base64url");
+
+    const watchOnce = async (
+      req: string,
+      run: string,
+      tmux: ProcessRunner,
+      onHeartbeat?: (count: number) => void
+    ) => {
+      let beats = 0;
+      const out: string[] = [];
+      const code = await runCli(["remote-watch", req, run], {
+        processRunner: tmux,
+        io: {
+          stdout: s => {
+            out.push(s);
+            if (s === "\n") {
+              beats += 1;
+              onHeartbeat?.(beats);
+            }
+          },
+          stderr: () => undefined
+        }
+      });
+      const line = out.find(l => l.startsWith("coord-outcome: "));
+      const outcome = line ? JSON.parse(Buffer.from(line.slice(15).trim(), "base64url").toString()) as RemoteOutcome : undefined;
+      return { code, beats, outcome };
+    };
+
+    const noServer: ProcessRunner = async () => ({ exitCode: 1, stdout: "", stderr: "no server running on /tmp/tmux-endings" });
+    const reopenedIssue: ProcessRunner = async () => ({ exitCode: 0, stdout: `$9:999:600:${issuePrimary.session}\n`, stderr: "" });
+    const reopenedManual: ProcessRunner = async () => ({ exitCode: 0, stdout: `$9:999:600:${manualPrimary.session}\n`, stderr: "" });
+    const openBoth: ProcessRunner = async () => ({
+      exitCode: 0,
+      stdout: `${issuePrimary.id}:${issuePrimary.created}:${issuePrimary.server}:${issuePrimary.session}\n` +
+        `${manualPrimary.id}:${manualPrimary.created}:${manualPrimary.server}:${manualPrimary.session}\n`,
+      stderr: ""
+    });
+
+    const prUrl = "https://github.com/example/app/pull/77";
+    mutateCursorsState(paths, cur => ({ ...cur, publication: { ...cur.publication, url: prUrl } }));
+
+    // 1. Last session closed (no server running) -> detached (code 4, retains PR link).
+    const detached = await watchOnce(issueReq, issueRun, noServer);
+    expect(detached).toMatchObject({ code: 0, beats: 0, outcome: { code: 4 } });
+    expect(detached.outcome?.text).toContain("Issue 1: Detached");
+    expect(detached.outcome?.text).toContain(prUrl);
+
+    // 2. Same name reopened as a different session even while a coordinator claim is live -> code 4.
+    const liveCoord = claimRunner(product.coordRoot, 1, "coordinator");
+    try {
+      const reopened = await watchOnce(issueReq, issueRun, reopenedIssue);
+      expect(reopened).toMatchObject({ code: 0, beats: 0, outcome: { code: 4 } });
+      expect(reopened.outcome?.text).toContain("Issue 1: Detached");
+    } finally { liveCoord.release(); }
+
+    // 3. Completed with teardown null and no claim -> code 3 unfinished cleanup.
+    mutateCursorsState(paths, cur => ({ ...cur, completed: true, teardown: { exitCode: null } }));
+    const stalled = await watchOnce(issueReq, issueRun, openBoth);
+    expect(stalled).toMatchObject({ code: 0, beats: 0, outcome: { code: 3 } });
+    expect(stalled.outcome?.text).toContain("Completed, but cleanup did not finish");
+
+    // 4. Abandoned -> code 4 with PR link.
+    mutateCursorsState(paths, cur => ({ ...cur, completed: false, abandoned: true }));
+    const abandoned = await watchOnce(issueReq, issueRun, openBoth);
+    expect(abandoned).toMatchObject({ code: 0, beats: 0, outcome: { code: 4 } });
+    expect(abandoned.outcome?.text).toContain("Issue 1: Abandoned");
+    expect(abandoned.outcome?.text).toContain(prUrl);
+
+    // 5. Replaced by a new start identity -> code 4 without new PR link.
+    writeFileSync(paths.start, JSON.stringify({ ...originalStart, createdAt: "2099-02-02T00:00:00.000Z" }));
+    mutateCursorsState(paths, cur => ({
+      ...cur,
+      completed: true,
+      abandoned: false,
+      publication: { ...cur.publication, url: "https://github.com/example/app/pull/888" }
+    }));
+    const replaced = await watchOnce(issueReq, issueRun, openBoth);
+    expect(replaced).toMatchObject({ code: 0, beats: 0, outcome: { code: 4 } });
+    expect(replaced.outcome?.text).toContain("Replaced by a new run");
+    expect(replaced.outcome?.text).not.toContain("pull/888");
+
+    // 6. Wiped: waits for live wipe claim, then reports Removed (code 4).
+    rmSync(paths.issueRoot, { recursive: true, force: true });
+    let wipeClaim: ReturnType<typeof claimRunner> | undefined = claimRunner(product.coordRoot, 1, "wipe");
+    try {
+      const wiped = await watchOnce(issueReq, issueRun, noServer, () => {
+        wipeClaim?.release();
+        wipeClaim = undefined;
+      });
+      expect(wiped).toMatchObject({ code: 0, beats: 1, outcome: { code: 4 } });
+      expect(wiped.outcome?.text).toContain("Removed");
+    } finally { wipeClaim?.release(); }
+
+    // 7. Manual mode: waits for live workspace detach claim, then reports Detached (code 0).
+    let detachClaim: ReturnType<typeof claimRunner> | undefined = claimRunner(product.coordRoot, null, "detach");
+    try {
+      const manual = await watchOnce(manualReq, manualRun, noServer, () => {
+        detachClaim?.release();
+        detachClaim = undefined;
+      });
+      expect(manual).toMatchObject({ code: 0, beats: 1, outcome: { code: 0 } });
+      expect(manual.outcome?.text).toContain("Manual mode: Detached");
+    } finally { detachClaim?.release(); }
+
+    // 8. Manual mode reopened as a different session -> code 0.
+    const manualReopened = await watchOnce(manualReq, manualRun, reopenedManual);
+    expect(manualReopened).toMatchObject({ code: 0, beats: 0, outcome: { code: 0 } });
+
+    // 9. Stdout error ends watch cleanly without emitting an outcome.
+    const errored = await watchOnce(manualReq, manualRun, openBoth, () => {
+      throw Object.assign(new Error("broken pipe"), { code: "EPIPE" });
+    });
+    expect(errored).toEqual({ code: 0, beats: 1, outcome: undefined });
   });
 
   it("resolves saved remotes without desktop HOME stripping and rejects missing or invalid short forms before SSH", async () => {

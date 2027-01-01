@@ -24,6 +24,9 @@ export type TmuxRunner = (
   args: readonly string[], input?: string, env?: NodeJS.ProcessEnv, signal?: AbortSignal
 ) => Promise<TmuxResult>;
 
+export const TMUX_NO_SERVER_PATTERN =
+  /no server running|error connecting to .*\((?:No such file or directory|Connection refused)\)/i;
+
 export const tmuxSessionExists = async (name: string, runner: ProcessRunner, cwd: string): Promise<boolean> =>
   (await runner(["tmux", "has-session", "-t", name], cwd)).exitCode === 0;
 
@@ -1767,9 +1770,17 @@ export class TmuxController implements TerminalAdapter {
     } finally { await this.closeCapture(); }
   }
 
-  async remoteLink(key: SessionKey, agents: readonly AgentConfig[], completed = false) {
+  async remoteLink(
+    key: SessionKey,
+    agents: readonly AgentConfig[],
+    completed = false,
+    onPrimary?: (primary: PrimaryIdentity) => void
+  ) {
     if (!this.headless) throw new Error("The browser viewer is unavailable.");
-    return this.headless(key, completed ? null : await this.primaryIdentity(key), agents);
+    const primary = completed ? null : await this.primaryIdentity(key);
+    const url = await this.headless(key, primary, agents);
+    if (primary) onPrimary?.(primary);
+    return url;
   }
 
   async hostConsole(issue: number, argv: string[], env: NodeJS.ProcessEnv, cwd: string) {

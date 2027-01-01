@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fixture, seedGuardReuse } from "./support/runLoopFixture.js";
 import { computeInputSetHash } from "../src/evidence.js";
-import { completionStatus, renderIssueReport, roundHeading } from "../src/issueReport.js";
+import { cleanupPending, completionStatus, renderIssueReport, roundHeading, runOutcome } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
@@ -434,4 +434,54 @@ it("explains a shared failure of the review checks and how to resume, only while
     binding: { ...review.binding, round: 2, submissionSha: impl, productPin: impl },
     records: [...review.records, { productPin: impl, policyDigest, status: "pending" as const, checkResults: [], updatedAt: run.createdAt }] } };
   expect(renderIssueReport(run, replaced)).not.toContain("review target");
+});
+
+it("classifies remote run outcomes across clean, failed, unfinished, abandoned, and detached states", () => {
+  const run = start("coord-open-unmerged");
+  const clean = { ...complete(), teardown: { exitCode: 0 as const } };
+  expect(cleanupPending(run, clean)).toBe(false);
+  expect(runOutcome(run, clean)).toMatchObject({
+    code: 0,
+    text: expect.stringMatching(/^Issue 1: Complete[\s\S]*Pull request: https:\/\/github\.com\/example\/project\/pull\/9/)
+  });
+
+  const hooks = { ...run, postComplete: [{ name: "grade", argv: ["grade"] }] };
+  const failedHook = { name: "grade", status: "failed" as const, exitCode: 3, error: "bad grade", logPath: "/logs/grade.log", pid: null };
+  const failedAndRefused = {
+    ...complete(),
+    postComplete: [failedHook],
+    teardown: { exitCode: 1 as const, refused: [{ agent: "codex", reason: "dirty branch" }] }
+  };
+  const attention = runOutcome(hooks, failedAndRefused);
+  expect(attention.code).toBe(3);
+  expect(attention.text).toContain("Issue 1: Needs attention");
+  expect(attention.text).toContain("Post-completion hook 'grade' failed (exit 3)");
+  expect(attention.text).toContain("Clone reset refused for codex: dirty branch");
+  expect(attention.text).toContain("Pull request: https://github.com/example/project/pull/9");
+
+  const stalled = { ...complete(), postComplete: [failedHook], teardown: { exitCode: null } };
+  expect(cleanupPending(hooks, stalled)).toBe(true);
+  const unfinished = runOutcome(hooks, stalled);
+  expect(unfinished.code).toBe(3);
+  expect(unfinished.text).toContain("Issue 1: Completed, but cleanup did not finish. Run coord 1 on the server to resume it.");
+  expect(unfinished.text).toContain("Post-completion hook 'grade' failed (exit 3)");
+  expect(unfinished.text).toContain("Pull request: https://github.com/example/project/pull/9");
+
+  const failedPub = runOutcome(run, {
+    ...complete({ status: "failed", error: "PR rejected" }),
+    teardown: { exitCode: 0 as const }
+  });
+  expect(failedPub.code).toBe(3);
+  expect(failedPub.text).toContain("PR rejected");
+
+  const abandoned = runOutcome(run, { ...complete(), completed: false, abandoned: true });
+  expect(abandoned.code).toBe(4);
+  expect(abandoned.text).toContain("Issue 1: Abandoned");
+  expect(abandoned.text).toContain("Pull request: https://github.com/example/project/pull/9");
+
+  const detached = runOutcome(run, { ...complete(), completed: false, abandoned: false });
+  expect(detached.code).toBe(4);
+  expect(detached.text).toContain("Issue 1: Detached");
+  expect(detached.text).toContain("Resume with coord 1.");
+  expect(detached.text).toContain("Pull request: https://github.com/example/project/pull/9");
 });

@@ -157,11 +157,14 @@ const finalReviewLines = (start: StartState, cursors: CursorsState): string[] =>
   return lines;
 };
 
+export const cleanupPending = (start: StartState, state: CursorsState): boolean =>
+  state.teardown?.exitCode === null || outstandingHooks(start, state);
+
 export function completionStatus(start: StartState, state: CursorsState) {
   if (state.teardown?.exitCode || state.teardown?.warning || state.finalReview?.comment?.warning != null ||
       state.postComplete?.some(row => row.status === "failed"))
     return "Needs attention";
-  if (state.teardown?.exitCode === null || outstandingHooks(start, state)) return "Cleanup pending";
+  if (cleanupPending(start, state)) return "Cleanup pending";
   return "Complete";
 }
 
@@ -187,6 +190,62 @@ function completionLines(start: StartState, state: CursorsState) {
   if (cleanup.refused?.length) lines.push(`Resolve the reported problems, then run coord reset-clones ${start.issue} ` +
     `--config ${shellQuote(start.configPath)} --coord-runtime ${shellQuote(start.coordRoot)}.`);
   return lines;
+}
+
+function publicationLines(start: StartState, cursors: CursorsState, merges: boolean, pin: string | null): string[] {
+  const lines: string[] = [];
+  const url = cursors.publication.url;
+  if (url !== null) lines.push(`Pull request: ${url}`);
+  else if (pin !== null && cursors.publication.status === "not-required") {
+    lines.push(
+      `Pull request: none (legacy owner-only). Open a PR from the final commit, not from issue-${start.issue}/<agent>.`
+    );
+  } else if (cursors.publication.status === "failed") {
+    lines.push(`Pull request: not opened (${cursors.publication.error ?? "publication failed"})`);
+  } else if (cursors.completed) {
+    lines.push("Pull request: pending publication");
+  }
+  if (cursors.publication.status === "completed" && url !== null) {
+    lines.push(
+      merges
+        ? "Merge: coordinator merged this PR."
+        : "Merge: owner merges this PR (draft until you mark it ready)."
+    );
+  } else if (cursors.publication.status === "failed" && url !== null && merges) {
+    lines.push(`Merge: coordinator merge failed (${cursors.publication.error}). Merge at the URL above.`);
+  }
+  if (cursors.publication.error !== null && cursors.publication.status === "failed") {
+    lines.push(`Error: ${cursors.publication.error}`);
+  }
+  return lines;
+}
+
+export function runOutcome(start: StartState, state: CursorsState): { code: number; text: string } {
+  const r7 = finalization(state);
+  const pin = state.publication.finalSha ?? r7?.productPin ?? null;
+  const merges = state.completed || state.issueCursor.stepId === "R7.finalize"
+    ? finalReviewOutcome(start, state).merges
+    : coordMergesPullRequest(start.prPolicy);
+  let code: number;
+  let lines: string[];
+  if (state.abandoned) {
+    code = 4;
+    lines = [`Issue ${start.issue}: Abandoned`];
+  } else if (state.completed) {
+    const pending = cleanupPending(start, state);
+    const status = completionStatus(start, state);
+    const failedPublication = state.publication.status === "failed";
+    const header = pending
+      ? `Issue ${start.issue}: Completed, but cleanup did not finish. Run coord ${start.issue} on the server to resume it.`
+      : `Issue ${start.issue}: ${status}`;
+    code = pending || failedPublication || status !== "Complete" ? 3 : 0;
+    lines = [header, ...finalReviewLines(start, state), ...completionLines(start, state)];
+  } else {
+    code = 4;
+    lines = [`Issue ${start.issue}: Detached`, `Resume with coord ${start.issue}.`];
+  }
+  lines.push(...publicationLines(start, state, merges, pin));
+  return { code, text: lines.join("\n") };
 }
 
 /**
@@ -216,7 +275,6 @@ export const renderIssueReport = (
     r7?.productPin ??
     null;
   const branch = cursors.publication.branch;
-  const url = cursors.publication.url;
   const result = cursors.completed ? completionStatus(start, cursors) : undefined;
   const phase = cursors.abandoned
     ? "abandoned"
@@ -333,28 +391,7 @@ export const renderIssueReport = (
       lines.push(`Resource observation (${agent}): none scheduled; owner release required. Quota reads ${resource.starts}/6.`);
     }
   }
-  if (url !== null) lines.push(`Pull request: ${url}`);
-  else if (pin !== null && cursors.publication.status === "not-required") {
-    lines.push(
-      `Pull request: none (legacy owner-only). Open a PR from the final commit, not from issue-${start.issue}/<agent>.`
-    );
-  } else if (cursors.publication.status === "failed") {
-    lines.push(`Pull request: not opened (${cursors.publication.error ?? "publication failed"})`);
-  } else if (cursors.completed) {
-    lines.push("Pull request: pending publication");
-  }
-  if (cursors.publication.status === "completed" && url !== null) {
-    lines.push(
-      merges
-        ? "Merge: coordinator merged this PR."
-        : "Merge: owner merges this PR (draft until you mark it ready)."
-    );
-  } else if (cursors.publication.status === "failed" && url !== null && merges) {
-    lines.push(`Merge: coordinator merge failed (${cursors.publication.error}). Merge at the URL above.`);
-  }
-  if (cursors.publication.error !== null && cursors.publication.status === "failed") {
-    lines.push(`Error: ${cursors.publication.error}`);
-  }
+  lines.push(...publicationLines(start, cursors, merges, pin));
 
   const evidenceBranch = cursors.evidence.branch;
   const evidenceTip = cursors.evidence.tip;

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { afterEach, expect, it } from "vitest";
 import { ensureBuilt } from "./support/workspaceFixture.js";
-import { remoteRequest } from "../src/remote.js";
+import { remoteLine, remoteRequest } from "../src/remote.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -36,21 +36,55 @@ case " $* " in
   *" -O forward "*) exit "\${BUSY:-0}" ;;
   *" -O check "*)
     if [ -n "$INTERRUPT_CHECK" ]; then kill -INT "$PPID"; exec sleep 5; fi
+    if [ -n "$CHECK_DROP_ONCE" ] && [ ! -f "$HOME/dropped-once" ]; then
+      touch "$HOME/dropped-once"
+      exit 1
+    fi
+    if [ -n "$HEALTHY_CHECK" ] || [ -f "$HOME/dropped-once" ]; then exit 0; fi
     exit 1 ;;
   *" -O exit "*) if [ -e "$2" ]; then touch "$HOME/closed"; fi; exit 0 ;;
   *" -O "*) exit 0 ;;
-  *" BatchMode=yes "*) if [ ! -f "$HOME/retried" ]; then touch "$HOME/retried"; exit 1; fi; exit 0 ;;
-  *" -M "*) touch "$5"; exit "\${FAIL:-0}" ;;
+  *" BatchMode=yes "*)
+    if [ -z "$RECONNECT_FAST" ] && [ ! -f "$HOME/retried" ]; then touch "$HOME/retried"; exit 1; fi
+    touch "$5"
+    exit 0 ;;
+  *" -M "*)
+    touch "$5"
+    dirname "$5" >"$HOME/socket-dir"
+    exit "\${FAIL:-0}" ;;
+  *" ProxyCommand=false "*)
+    [ -e "$2" ] || exit 255 ;;
 esac
 cd "$HOME" && exec /bin/bash -c "\${!#}"`);
   script("tmux", "exit 1");
-  script("../.local/bin/coord", `echo "$STARTUP:$1:$2\${3:+:$3}" >>"$HOME/args"
+  script("../.local/bin/coord", `if [ "$1" = "remote-watch" ]; then
+  echo "$STARTUP:$1:$2:$3" >>"$HOME/watch-args"
+  if [ -n "$WATCH_HOLD" ]; then
+    echo "$$" >"$HOME/watch.pid"
+    while :; do
+      echo ""
+      sleep .05
+    done
+  fi
+  if [ -n "$WATCH_FAIL_ONCE" ] && [ ! -f "$HOME/watch-failed" ]; then
+    touch "$HOME/watch-failed"
+    exit 2
+  fi
+  if [ -n "$WATCH_WAIT_RECONNECT" ] && [ ! -f "$HOME/dropped-once" ]; then
+    echo ""
+    sleep 5
+    exit 255
+  fi
+  printf '%s' "$WATCH_OUTCOME"
+  exit 0
+fi
+echo "$STARTUP:$1:$2\${3:+:$3}" >>"$HOME/args"
 echo "$DIAGNOSTIC" >&2
 if [ -n "$PROGRESS" ]; then
   for i in {1..100}; do [ -f "$HOME/seen" ] && break; sleep .02; done
   [ -f "$HOME/seen" ] || exit 1
 fi
-echo "$REPLY"
+printf '%s\n' "$REPLY"
 exit "\${STATUS:-0}"`);
   for (const name of ["open", "xdg-open"]) script(name, `[ -z "$OPEN_FAIL" ] || exit 1
 echo "$*" >>"$HOME/open.log"
@@ -71,9 +105,16 @@ fi`);
     const child = spawn(process.execPath, [ensureBuilt(), "remote", "coord-aws", "42", path, ...extra],
       { cwd: home, env: { HOME: home, PATH: `${bin}:/usr/bin:/bin`, SHELL: join(bin, "shell"), REPLY: "coord-link: " + link, ...env } });
     let output = "";
+    let signalled = false;
     child.stdout.on("data", data => {
       output += data;
-      if (!env.INTERRUPT_CHECK && output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) child.kill(env.LINGER ? "SIGINT" : "SIGTERM");
+      if (env.INTERRUPT_FINAL_WAIT && !signalled && output.includes("The run has ended.")) {
+        signalled = true;
+        child.kill("SIGINT");
+      } else if (!env.NATURAL_EXIT && !env.INTERRUPT_CHECK && !signalled && output.includes(env.RECONNECT ? "Reconnected" : "Tunnel open")) {
+        signalled = true;
+        child.kill(env.LINGER ? "SIGINT" : "SIGTERM");
+      }
     });
     child.stderr.on("data", data => {
       output += data;
@@ -139,14 +180,88 @@ it("preserves a dash-prefixed relative repository in the explicit three-argument
   expect(remoteRequest(view.read("args").trim().split(":").slice(2))).toEqual({ key: "42", product: "--archive" });
 });
 
-it("keeps the tunnel interruptible while the desktop opener stays in the foreground", async () => {
+it("keeps the tunnel interruptible while the desktop opener and remote watch stay active", async () => {
   const view = fixture();
-  const { code, output } = await view.run({ LINGER: "1" });
+  const runLine = remoteLine("coord-run", { start: "issue-42:a/1", primary: { session: "coord-42", socket: "/tmp/t", id: "$1", created: "1", server: "2" } });
+  const { code, output } = await view.run({ LINGER: "1", WATCH_HOLD: "1", REPLY: `coord-link: ${link}\n${runLine.trimEnd()}` });
   expect(code, output).toBe(130);
   expect(output).toContain("Tunnel open");
   expect(view.read("opened.html")).toContain(link);
   expect(view.read("open.log")).not.toContain("exited");
   expect(view.read("ssh.log")).toContain("-O exit coord-aws");
+  const pidText = view.read("watch.pid").trim();
+  if (pidText) {
+    const pid = Number(pidText);
+    const alive = () => {
+      try { process.kill(pid, 0); return true; }
+      catch { return false; }
+    };
+    await expect.poll(alive, { timeout: 2000 }).toBe(false);
+  }
+  const socketDir = view.read("socket-dir").trim();
+  expect(socketDir).toBeTruthy();
+  expect(existsSync(socketDir)).toBe(false);
+});
+
+it("retries a failed watch across a dropped connection, reports the outcome on reconnect, and honors outcome code on Ctrl-C during final wait", async () => {
+  const view = fixture();
+  const run = { start: "issue-42:abc/1", primary: { session: "coord-42", socket: "/tmp/tmux-r", id: "$1", created: "10", server: "20" } };
+  const runWord = Buffer.from(JSON.stringify(run)).toString("base64url");
+  const outcome = remoteLine("coord-outcome", {
+    code: 0,
+    text: "Issue 42: Complete\nPull request: https://github.com/example/app/pull/42"
+  });
+  const { code, output } = await view.run({
+    NATURAL_EXIT: "1",
+    INTERRUPT_FINAL_WAIT: "1",
+    CHECK_DROP_ONCE: "1",
+    RECONNECT_FAST: "1",
+    WATCH_FAIL_ONCE: "1",
+    REPLY: `coord-link: ${link}\ncoord-run: ${runWord}`,
+    WATCH_OUTCOME: outcome
+  });
+  expect(code, output).toBe(0);
+  expect(output.match(/Cannot read run state from coord-aws/g)).toHaveLength(1);
+  expect(output.match(/Reconnected to coord-aws/g)).toHaveLength(1);
+  const watches = view.read("watch-args").trim().split("\n");
+  expect(watches).toHaveLength(2);
+  for (const row of watches) {
+    const parts = row.split(":");
+    expect(parts[1]).toBe("remote-watch");
+    expect(parts[3]).toBe(runWord);
+  }
+  expect(view.read("ssh.log").match(/ProxyCommand=false/g)).toHaveLength(2);
+  expect(output.trimEnd().endsWith(
+    "Closed the connection to coord-aws.\nIssue 42: Complete\nPull request: https://github.com/example/app/pull/42"
+  )).toBe(true);
+  expect(view.closed()).toBe(true);
+  const socketDir = view.read("socket-dir").trim();
+  expect(socketDir).toBeTruthy();
+  expect(existsSync(socketDir)).toBe(false);
+});
+
+it("returns an already-finished outcome immediately without forwarding a port or opening a browser", async () => {
+  const view = fixture();
+  const run = { start: "issue-42:abc/1", primary: null };
+  const outcome = remoteLine("coord-outcome", {
+    code: 3,
+    text: "Issue 42: Needs attention\n[WARN] Post-completion hook 'grade' failed (exit 3).\nPull request: https://github.com/example/app/pull/42"
+  });
+  const { code, output } = await view.run({
+    NATURAL_EXIT: "1",
+    REPLY: `coord-link: ${link}\n${remoteLine("coord-run", run)}${outcome}`.trimEnd()
+  });
+  expect(code, output).toBe(3);
+  expect(view.read("ssh.log")).not.toContain("-O forward");
+  expect(view.read("open.log")).toBe("");
+  expect(view.read("watch-args")).toBe("");
+  expect(output.trimEnd().endsWith(
+    "Closed the connection to coord-aws.\nIssue 42: Needs attention\n[WARN] Post-completion hook 'grade' failed (exit 3).\nPull request: https://github.com/example/app/pull/42"
+  )).toBe(true);
+  expect(view.closed()).toBe(true);
+  const socketDir = view.read("socket-dir").trim();
+  expect(socketDir).toBeTruthy();
+  expect(existsSync(socketDir)).toBe(false);
 });
 
 it("leaves the master reachable for exit when Ctrl-C interrupts a tunnel check", async () => {
