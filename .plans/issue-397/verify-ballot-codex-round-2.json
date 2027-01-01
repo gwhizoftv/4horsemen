@@ -1,0 +1,19 @@
+{
+  "actionId": "89e91b50-43df-441e-80d9-b3459eac2069",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "9d763ad9e668976b3963d573c2c9d230c8fea9121d31fd09fd7cca3b54c2ee16",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "The revised plan covers all 23 changes and review findings, requires verified ownership before shutdown and positive exit evidence before socket removal, and tests preservation of an unrelated server both suspended and responsive.",
+  "requiredChanges": [],
+  "responseSha256": "e5c5a8e87c6e7382e78d247ddfa6201ec1157c6b63a8d9bbd1892f48d06b2e25",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "29220c9da487303f0bf5281859a7a0a2032ad41e",
+    "path": ".plans/issue-397/plan.md"
+  },
+  "round": 2
+}

@@ -1,0 +1,19 @@
+{
+  "actionId": "c8899fae-ee7e-4844-a15e-9610c6afddc7",
+  "agent": "claude",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "9d763ad9e668976b3963d573c2c9d230c8fea9121d31fd09fd7cca3b54c2ee16",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "All 23 required changes are reflected in the design, file map or tests: stopping a server now needs a verified token or an identity recorded after verification, sockets are removed only after recorded processes, ps and a direct connection all show exit, and test 3 covers a mismatched server both suspended and responsive.",
+  "requiredChanges": [],
+  "responseSha256": "09d2a1ff343477f099d30a38de81314e99273d39eccff6aead021c64e1e8f1c2",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "29220c9da487303f0bf5281859a7a0a2032ad41e",
+    "path": ".plans/issue-397/plan.md"
+  },
+  "round": 2
+}

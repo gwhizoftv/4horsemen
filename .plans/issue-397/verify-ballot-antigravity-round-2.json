@@ -1,0 +1,19 @@
+{
+  "actionId": "0d5d496e-c4aa-48b5-8e80-0aa7216c5834",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "9d763ad9e668976b3963d573c2c9d230c8fea9121d31fd09fd7cca3b54c2ee16",
+  "issue": 397,
+  "issueSessionId": "issue-397:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "protocolVersion": 2,
+  "rationale": "The round-2 revision cleanly resolves both verification-1 findings by removing command-path-only stop authorization, requiring positive net-socket and process exit evidence before unlinking, covering the suspended mismatched server with guaranteed SIGCONT in test 3, and keeping all 21 prior ballot requirements intact.",
+  "requiredChanges": [],
+  "responseSha256": "65c88dc659549f2ced539e79100aa51bb2c9b77d17e60d35fa1470c164ef4e67",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "29220c9da487303f0bf5281859a7a0a2032ad41e",
+    "path": ".plans/issue-397/plan.md"
+  },
+  "round": 2
+}
