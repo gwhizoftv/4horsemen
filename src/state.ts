@@ -39,7 +39,7 @@ import {
 import { githubLoginSchema, githubProfileSchema } from "./githubAuth.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import { sha256 } from "./hash.js";
-import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
+import { assertNoSymlink, agentRuntimePaths, containedPath, type IssueRuntimePaths } from "./paths.js";
 import { resourceEvidenceSchema } from "./resourceEvidence.js";
 import {
   DEFAULT_MAX_REVISION_ROUNDS,
@@ -240,7 +240,7 @@ const fonts = {
   fontSize: z.number().int().min(6).max(72).optional()
 };
 export const themeNames = ["Basic", "Grass", "Pro", "Ocean", "Red Sands", "Claude 1", "Codex 1", "Cursor 1",
-  "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1"] as const;
+  "Gemini 1", "Grok 1", "Muse 1", "OpenCode 1", "Copilot 1"] as const;
 const ownerUiSchema = z.union([ownerUiKindSchema, z.object({ kind: ownerUiKindSchema, ...fonts }).strict()]);
 export type OwnerUi = z.infer<typeof ownerUiSchema>;
 export const uiSettings = (ui?: OwnerUi) => typeof ui === "string" ? { kind: ui } : ui;
@@ -291,8 +291,12 @@ export const agentConfigSchema = z
   })
   .strict()
   .superRefine((agent, ctx) => {
-    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id)) {
-      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode and grok agents" });
+    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id) && agent.id !== "copilot") {
+      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode, grok, and copilot agents" });
+    }
+    if (agent.model !== undefined && agent.id === "copilot" && agent.model.toLowerCase() === "auto") {
+      ctx.addIssue({ code: "custom", path: ["model"],
+        message: "copilot requires a concrete model id, not 'auto'; choose one from Copilot's /model list" });
     }
     if (agent.model !== undefined && agent.id === "opencode" && !PROVIDER_MODEL.test(agent.model)) {
       ctx.addIssue({ code: "custom", path: ["model"],
@@ -1360,7 +1364,7 @@ const readJsonSource = (path: string) => {
     const source = readFileSync(path, "utf8");
     return { source, value: JSON.parse(source) as unknown };
   } catch (error) {
-    throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`);
+    throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
 };
 
@@ -1467,6 +1471,61 @@ export const initialCursors = (start: StartState, now = new Date().toISOString()
   });
 };
 
+export const hookSeatSnapshotSchema = z
+  .object({
+    formatVersion: z.literal(1),
+    issue: issueSchema,
+    issueSessionId: issueSessionIdSchema,
+    agent: agentIdSchema,
+    clone: z.string().min(1),
+    active: z.boolean(),
+    stepId: stepIdSchema.nullable(),
+    actionId: actionIdSchema.nullable(),
+    actionDigest: digestSchema.nullable(),
+    submissionMode: z.enum(["git", "response"]).nullable()
+  })
+  .strict();
+
+export type HookSeatSnapshot = z.infer<typeof hookSeatSnapshotSchema>;
+
+export const hookSeatSnapshotPath = (paths: IssueRuntimePaths, agent: string): string =>
+  containedPath(agentRuntimePaths(paths, agent).root, "hook-seat.json");
+
+const writeCopilotHookSeatSnapshot = (paths: IssueRuntimePaths, start: StartState, cursors: CursorsState): void => {
+  const seat = start.agents.find((entry) => entry.id === "copilot");
+  if (seat === undefined) return;
+  const agentRoot = agentRuntimePaths(paths, "copilot").root;
+  if (!existsSync(agentRoot)) return;
+  const cursor = cursors.agents.copilot;
+  const snapshot = hookSeatSnapshotSchema.parse({
+    formatVersion: 1,
+    issue: start.issue,
+    issueSessionId: start.issueSessionId,
+    agent: "copilot",
+    clone: resolve(dirname(start.configPath), seat.root),
+    active: !cursors.completed && !cursors.abandoned && cursors.activeRoster.includes("copilot"),
+    stepId: cursor?.stepId ?? null,
+    actionId: cursor?.actionId ?? null,
+    actionDigest: cursor?.actionDigest ?? null,
+    submissionMode: cursor?.submissionMode ?? null
+  });
+  atomicWriteJson(paths.coordRoot, hookSeatSnapshotPath(paths, "copilot"), snapshot);
+};
+
+export const readHookSeatSnapshot = (paths: IssueRuntimePaths, agent: string): HookSeatSnapshot => {
+  const path = hookSeatSnapshotPath(paths, agent);
+  assertNoSymlink(paths.coordRoot, path);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+  } catch (error) {
+    throw new Error(`Cannot parse ${path}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+  const result = hookSeatSnapshotSchema.safeParse(parsed);
+  if (!result.success) throw new Error(`Invalid ${path}: ${z.prettifyError(result.error)}`);
+  return result.data;
+};
+
 export const initializeOperationalState = (
   paths: IssueRuntimePaths,
   input: StartStateInput,
@@ -1484,6 +1543,7 @@ export const initializeOperationalState = (
   const cursors = initialCursors(start, now);
   atomicWriteJson(paths.coordRoot, paths.start, start);
   atomicWriteJson(paths.coordRoot, paths.cursors, cursors);
+  writeCopilotHookSeatSnapshot(paths, start, cursors);
   appendJournal(paths, { type: "started", details: {
     issue: start.issue, profile: start.profile, stepId: cursors.issueCursor.stepId
   } }, now);
@@ -1731,7 +1791,11 @@ export const appendJournal = (
 };
 
 export const writeCursorsState = (paths: IssueRuntimePaths, cursors: CursorsState): void => {
-  atomicWriteJson(paths.coordRoot, paths.cursors, cursorsStateSchema.parse(cursors));
+  const validated = cursorsStateSchema.parse(cursors);
+  atomicWriteJson(paths.coordRoot, paths.cursors, validated);
+  if (validated.agents.copilot !== undefined && existsSync(paths.start)) {
+    writeCopilotHookSeatSnapshot(paths, readStartState(paths), validated);
+  }
 };
 
 export class StateConflictError extends Error {

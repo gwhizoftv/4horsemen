@@ -1,12 +1,187 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { isObject, readDocument } from "./agentHookSync.js";
+import { isObject, readDocument, type JsonObject } from "./agentHookSync.js";
+import { localConfigGet, localConfigSet, localConfigUnset } from "./gitExec.js";
 import { isPathInside } from "./paths.js";
 import { atomicWriteJson } from "./state.js";
 import type { EffectOptions } from "./setupWorkspace.js";
 
 export const agentCodexHome = (home: string, env: NodeJS.ProcessEnv): string => env.CODEX_HOME || join(home, ".codex");
+export const agentCopilotHome = (home: string, env: NodeJS.ProcessEnv): string =>
+  env.COPILOT_HOME ? resolve(env.COPILOT_HOME) : join(home, ".copilot");
+
+export const COPILOT_TRUST_KEY = "coord.copilotTrust";
+
+export type CopilotConfigJsonc = { prefix: string; data: JsonObject };
+
+/** Parse Copilot's `$COPILOT_HOME/config.json`, preserving leading `//` JSONC comment lines. */
+export const readCopilotConfigJsonc = (path: string): CopilotConfigJsonc => {
+  if (!existsSync(path)) return { prefix: "", data: {} };
+  const raw = readFileSync(path, "utf8");
+  const lines = raw.split("\n");
+  let index = 0;
+  while (index < lines.length) {
+    const trimmed = lines[index]!.trim();
+    if (trimmed === "" || trimmed.startsWith("//")) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  const prefix = index > 0 ? `${lines.slice(0, index).join("\n")}\n` : "";
+  const body = lines.slice(index).join("\n");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body) as unknown;
+  } catch (error) {
+    throw new Error(`Cannot parse Copilot config ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isObject(parsed)) throw new Error(`Invalid Copilot config ${path}: expected a JSON object.`);
+  return { prefix, data: parsed };
+};
+
+const assertCopilotConfigNotSymlink = (path: string): void => {
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new Error(`Refusing to modify symlinked Copilot config ${path}.`);
+  }
+};
+
+const writeCopilotConfigJsonc = (path: string, prefix: string, data: JsonObject): void => {
+  assertCopilotConfigNotSymlink(path);
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true });
+  const staged = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(staged, `${prefix}${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+  try {
+    renameSync(staged, path);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+};
+
+export const copilotConfiguredModel = (home: string | null | undefined, env: NodeJS.ProcessEnv = process.env): string | null => {
+  const fromEnv = env.COPILOT_MODEL?.trim();
+  if (fromEnv) return fromEnv;
+  if (home === null) return null;
+  const settingsPath = join(agentCopilotHome(resolve(home ?? homedir()), env), "settings.json");
+  if (!existsSync(settingsPath)) return null;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(settingsPath, "utf8"));
+    if (isObject(parsed) && typeof parsed.model === "string" && parsed.model.trim() !== "") {
+      return parsed.model.trim();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+export type CopilotAuthStatus =
+  | { status: "token" }
+  | { status: "byok-local" }
+  | { status: "saved-unverified"; login: string; configPath: string }
+  | { status: "stale"; reason: string }
+  | { status: "missing"; reason: string };
+
+const isLoopbackUrl = (rawUrl: string): boolean => {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+};
+
+const extractCopilotLogin = (entry: unknown): string | null => {
+  if (typeof entry === "string" && entry.trim() !== "") return entry.trim();
+  if (isObject(entry) && typeof entry.login === "string" && entry.login.trim() !== "") return entry.login.trim();
+  return null;
+};
+
+/**
+ * Local, offline inspection of GitHub Copilot CLI sign-in state.
+ * Deliberately never counts GH_TOKEN or GITHUB_TOKEN because start-copilot.sh
+ * strips workspace repo tokens before launching Copilot.
+ */
+export const inspectCopilotAuth = (home: string, env: NodeJS.ProcessEnv = process.env): CopilotAuthStatus => {
+  if ((env.COPILOT_GITHUB_TOKEN ?? "").trim() !== "") return { status: "token" };
+  const byokUrl = (env.COPILOT_PROVIDER_BASE_URL ?? "").trim();
+  if (byokUrl !== "") {
+    const hasProviderAuth = [
+      env.COPILOT_PROVIDER_API_KEY,
+      env.COPILOT_PROVIDER_BEARER_TOKEN,
+      env.COPILOT_PROVIDER_API_KEY_COMMAND
+    ].some((value) => (value ?? "").trim() !== "");
+    if (hasProviderAuth || isLoopbackUrl(byokUrl)) return { status: "byok-local" };
+    return {
+      status: "missing",
+      reason: "COPILOT_PROVIDER_BASE_URL targets a non-loopback host without provider credentials (set COPILOT_PROVIDER_API_KEY, COPILOT_PROVIDER_BEARER_TOKEN, or COPILOT_PROVIDER_API_KEY_COMMAND)."
+    };
+  }
+  const copilotHome = agentCopilotHome(resolve(home), env);
+  const configPath = join(copilotHome, "config.json");
+  const settingsPath = join(copilotHome, "settings.json");
+  let storePlaintext = false;
+  if (existsSync(settingsPath)) {
+    try {
+      const settings: unknown = JSON.parse(readFileSync(settingsPath, "utf8"));
+      if (isObject(settings) && settings.storeTokenPlaintext === true) storePlaintext = true;
+    } catch {
+      /* ignore unreadable settings here; config.json check still runs */
+    }
+  }
+  if (!existsSync(configPath)) {
+    return { status: "missing", reason: `GitHub Copilot CLI is not signed in (${configPath} not found).` };
+  }
+  let config: JsonObject;
+  try {
+    config = readCopilotConfigJsonc(configPath).data;
+  } catch (error) {
+    return {
+      status: "stale",
+      reason: error instanceof Error ? error.message : `Malformed Copilot config at ${configPath}.`
+    };
+  }
+  const lastLogin = extractCopilotLogin(config.last_logged_in_user);
+  const loggedInRaw = config.logged_in_users;
+  const loggedInUsers = Array.isArray(loggedInRaw)
+    ? loggedInRaw.map(extractCopilotLogin).filter((login): login is string => login !== null)
+    : [];
+  if (lastLogin !== null && Array.isArray(loggedInRaw) && loggedInUsers.length === 0) {
+    return {
+      status: "stale",
+      reason: `${configPath} records last_logged_in_user '${lastLogin}' but logged_in_users is empty.`
+    };
+  }
+  if (lastLogin !== null && loggedInUsers.length > 0 && !loggedInUsers.includes(lastLogin)) {
+    return {
+      status: "stale",
+      reason: `${configPath} records last_logged_in_user '${lastLogin}' which is absent from logged_in_users.`
+    };
+  }
+  const activeLogin = lastLogin && loggedInUsers.includes(lastLogin) ? lastLogin : loggedInUsers[0] ?? null;
+  if (activeLogin === null) {
+    return {
+      status: "missing",
+      reason: `GitHub Copilot CLI has no signed-in account in ${configPath}.`
+    };
+  }
+  if (storePlaintext) {
+    const tokens = isObject(config.copilot_tokens) ? config.copilot_tokens : null;
+    const hasToken = tokens !== null && Object.entries(tokens).some(([key, value]) =>
+      typeof value === "string" && value.trim() !== "" &&
+      (key === activeLogin || key.endsWith(`:${activeLogin}`))
+    );
+    if (hasToken) return { status: "token" };
+    return {
+      status: "stale",
+      reason: `${settingsPath} sets storeTokenPlaintext=true, but ${configPath} has no saved token for '${activeLogin}'.`
+    };
+  }
+  return { status: "saved-unverified", login: activeLogin, configPath };
+};
 
 /** Change only the trust key in Codex's standard project tables. */
 const trustCodexProject = (text: string, root: string): string => {
@@ -55,7 +230,7 @@ export const syncAgentTrust = (input: {
   env?: NodeJS.ProcessEnv;
   options: EffectOptions;
 }): void => {
-  if (input.home === null || !["claude", "codex", "antigravity"].includes(input.agent)) return;
+  if (input.home === null || !["claude", "codex", "antigravity", "copilot"].includes(input.agent)) return;
   const home = resolve(input.home ?? homedir());
   const env = input.env ?? (input.home === undefined ? process.env : {});
   const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
@@ -113,7 +288,105 @@ export const syncAgentTrust = (input: {
       writeJson(path, before, { ...before, trustedWorkspaces: [...new Set([...trusted, ...roots])] });
       break;
     }
+    case "copilot": {
+      const copilotHome = agentCopilotHome(home, env);
+      const path = join(copilotHome, "config.json");
+      let parsed: CopilotConfigJsonc;
+      try {
+        assertCopilotConfigNotSymlink(path);
+        parsed = readCopilotConfigJsonc(path);
+      } catch (error) {
+        throw new Error(
+          `Cannot configure Copilot folder trust in ${path}: ${error instanceof Error ? error.message : String(error)} ` +
+            `Fix ${path}, or approve only ${clone} manually at Copilot's trust prompt.`
+        );
+      }
+      const existingFolders = parsed.data.trustedFolders ?? [];
+      if (!Array.isArray(existingFolders) || !existingFolders.every((entry) => typeof entry === "string")) {
+        throw new Error(
+          `Invalid trustedFolders array in ${path}. Fix ${path}, or approve only ${clone} manually at Copilot's trust prompt.`
+        );
+      }
+      if (!existingFolders.includes(clone)) {
+        const after: JsonObject = { ...parsed.data, trustedFolders: [...existingFolders, clone] };
+        change(path, () => {
+          writeCopilotConfigJsonc(path, parsed.prefix, after);
+          const canonicalConfigPath = canonical(path);
+          localConfigSet(input.clone, COPILOT_TRUST_KEY, JSON.stringify({ configPath: canonicalConfigPath, clone }));
+        });
+      }
+      break;
+    }
   }
+};
+
+export type TrustRemovalOutcome = { changed: boolean; kept?: string };
+
+/** Remove only trust entries whose provenance proves coord added them for this clone. */
+export const removeAgentTrust = (input: {
+  agent: string;
+  clone: string;
+  home?: string | null;
+  env?: NodeJS.ProcessEnv;
+  options: EffectOptions;
+}): TrustRemovalOutcome => {
+  if (input.agent !== "copilot") return { changed: false };
+  const rawProvenance = localConfigGet(input.clone, COPILOT_TRUST_KEY);
+  if (rawProvenance === null) return { changed: false };
+  let recorded: { configPath: string; clone: string };
+  try {
+    const parsed: unknown = JSON.parse(rawProvenance);
+    if (!isObject(parsed) || typeof parsed.configPath !== "string" || typeof parsed.clone !== "string") {
+      return { changed: false, kept: `${input.clone}: ${COPILOT_TRUST_KEY} is malformed; Copilot folder trust was left in place` };
+    }
+    recorded = { configPath: parsed.configPath, clone: parsed.clone };
+  } catch {
+    return { changed: false, kept: `${input.clone}: ${COPILOT_TRUST_KEY} is unreadable; Copilot folder trust was left in place` };
+  }
+  if (input.home === null) {
+    return { changed: false, kept: `Copilot folder trust recorded in ${recorded.configPath} was left in place (no home configured)` };
+  }
+  const home = resolve(input.home ?? homedir());
+  const env = input.env ?? (input.home === undefined ? process.env : {});
+  const canonical = (path: string) => existsSync(path) ? realpathSync(path) : resolve(path);
+  const rawConfigPath = join(agentCopilotHome(home, env), "config.json");
+  if (lstatSync(rawConfigPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    return { changed: false, kept: `Copilot config ${rawConfigPath} is a symbolic link; folder trust was left in place` };
+  }
+  const activeConfigPath = canonical(rawConfigPath);
+  if (recorded.configPath !== activeConfigPath) {
+    return {
+      changed: false,
+      kept: `Copilot folder trust was recorded in ${recorded.configPath}, which differs from active ${activeConfigPath}, so it was left in place`
+    };
+  }
+  if (!existsSync(activeConfigPath)) {
+    if (!input.options.dryRun) localConfigUnset(input.clone, COPILOT_TRUST_KEY);
+    return { changed: false };
+  }
+  let parsed: CopilotConfigJsonc;
+  try {
+    parsed = readCopilotConfigJsonc(activeConfigPath);
+  } catch {
+    return { changed: false, kept: `Copilot config ${activeConfigPath} is unreadable; folder trust was left in place` };
+  }
+  const folders = parsed.data.trustedFolders;
+  if (!Array.isArray(folders) || !folders.every((entry) => typeof entry === "string")) {
+    return { changed: false, kept: `Copilot config ${activeConfigPath} has an invalid trustedFolders array; folder trust was left in place` };
+  }
+  const filtered = folders.filter((entry) => entry !== recorded.clone);
+  const description = `remove copilot folder trust for ${recorded.clone} from ${activeConfigPath}`;
+  if (filtered.length !== folders.length) {
+    input.options.changes.push(description);
+    input.options.log(`${input.options.dryRun ? "would " : ""}${description}\n`);
+    if (!input.options.dryRun) {
+      writeCopilotConfigJsonc(activeConfigPath, parsed.prefix, { ...parsed.data, trustedFolders: filtered });
+      localConfigUnset(input.clone, COPILOT_TRUST_KEY);
+    }
+    return { changed: true };
+  }
+  if (!input.options.dryRun) localConfigUnset(input.clone, COPILOT_TRUST_KEY);
+  return { changed: false };
 };
 
 /** Where Grok reads owner policy. Tests replace the home and temporary roots. */

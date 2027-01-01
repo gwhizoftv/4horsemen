@@ -545,3 +545,85 @@ it("clears quiet on a real change but not on a failed observation, for an agent 
   watch(260, 260, "changed");
   expect(f.tab()).toBe("assigned");
 });
+
+it("projects Copilot working, idle, blocked-permission, out-of-allowance, gone, and unknown states", () => {
+  const f = assigned("copilot", "cop-s1");
+  f.send(20);
+  // Unknown / assigned before activity.
+  expect(f.sample().status).toBe("assigned");
+  expect(projectOwner("copilot", idle, null).status).toBe("no data");
+
+  // Working via userPromptSubmitted / preToolUse.
+  f.see(21, { kind: "prompt-submitted", eventName: "userPromptSubmitted", sessionId: "cop-s1", actionId, actionDigest: digest });
+  expect(f.sample().status).toBe("working");
+
+  // Blocked permission from permissionRequest display event + Copilot permission prompt wording.
+  expect(recordDisplayEvent(f.paths, "copilot", "permission", "cop-s1", undefined, at(22))).toBe(true);
+  expect(f.sample({ pane: idle }).status).toBe("assigned");
+  const permPane = ownerPaneFacts(
+    "Allow Copilot to run this command?\n  npm test\n❯ 1. Yes\n  2. Yes, and don't ask again\n  3. No, and tell Copilot what to do differently\n↑/↓ to navigate · enter to select · esc to cancel\n",
+    "copilot"
+  );
+  expect(f.sample({ pane: permPane }).status).toBe("blocked-permission");
+
+  // Out of allowance from Copilot errorOccurred and from complete Copilot pane limit line (not prose or other agents).
+  expect(ownerPaneFacts("Plan: 100% used for the migration\n", "copilot").exhausted).toBe(false);
+  expect(ownerPaneFacts("Plan: 100% used for the migration\n", "codex").exhausted).toBe(false);
+  f.see(25, {
+    kind: "failed",
+    eventName: "errorOccurred",
+    sessionId: "cop-s1",
+    failure: { vendor: "copilot", error: "RateLimitError", errorDetails: "You've hit your session rate limit.", lastAssistantMessage: null }
+  });
+  expect(f.sample()).toMatchObject({ status: "stopped", reason: "usage limit", reasons: ["out-of-allowance"] });
+  expect(projectOwner("copilot", ownerPaneFacts("Plan: 100% used\n", "copilot"), {
+    cursors: f.cursors,
+    entry: readAgentLifecycle(f.paths).agents.copilot!,
+    bound: false
+  }).reasons).toContain("out-of-allowance");
+
+  // Other Copilot errorOccurred classes project stopped with their classified reason, including repeated episodes.
+  for (const [error, errorDetails, expectedReason] of [
+    ["AuthError", "Unauthorized: token expired (401)", "signed out"],
+    ["BillingError", "Payment required (402)", "billing"],
+    ["ContextError", "Prompt is too long for context window", "context full"],
+    ["TransportError", "Bad gateway (502)", "server error"]
+  ] as const) {
+    const failedRun = assigned("copilot", "cop-err");
+    failedRun.send(20);
+    failedRun.see(21, { kind: "prompt-submitted", eventName: "userPromptSubmitted", sessionId: "cop-err", actionId, actionDigest: digest });
+    failedRun.see(22, {
+      kind: "failed",
+      eventName: "errorOccurred",
+      sessionId: "cop-err",
+      failure: { vendor: "copilot", error, errorDetails, lastAssistantMessage: null }
+    });
+    expect(failedRun.sample(), expectedReason).toMatchObject({ status: "stopped", reason: expectedReason });
+    // Duplicate errorOccurred delivery keeps original observation while advancing lastEventAt/failedAt.
+    failedRun.see(24, {
+      kind: "failed",
+      eventName: "errorOccurred",
+      sessionId: "cop-err",
+      failure: { vendor: "copilot", error, errorDetails, lastAssistantMessage: null }
+    });
+    expect(failedRun.sample(), `${expectedReason} duplicate`).toMatchObject({ status: "stopped", reason: expectedReason });
+    // Owner retry followed by another errorOccurred projects stopped with the reason again.
+    failedRun.see(26, { kind: "prompt-submitted", eventName: "userPromptSubmitted", sessionId: "cop-err" });
+    expect(failedRun.sample().status).toBe("working");
+    failedRun.see(28, {
+      kind: "failed",
+      eventName: "errorOccurred",
+      sessionId: "cop-err",
+      failure: { vendor: "copilot", error, errorDetails, lastAssistantMessage: null }
+    });
+    expect(failedRun.sample(), `${expectedReason} retry`).toMatchObject({ status: "stopped", reason: expectedReason });
+  }
+
+  // Gone on dead pane.
+  expect(f.sample({ pane: "dead" }).status).toBe("gone");
+
+  // Idle after agentStop + ready receipt.
+  f.see(30, { kind: "stopped", eventName: "agentStop", sessionId: "cop-s1" });
+  const entry = { ...readAgentLifecycle(f.paths).agents.copilot!, ready: { actionId, at: at(31) } };
+  expect(projectOwner("copilot", idle, { cursors: f.cursors, entry, bound: false }).status).toBe("idle");
+});

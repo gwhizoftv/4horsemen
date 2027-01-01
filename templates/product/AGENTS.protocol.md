@@ -13,7 +13,9 @@ listed there. The coordinator accepts only the published artifact. If this file
 and `action.md` disagree on format, `action.md` wins.
 
 This protocol sits beside `action.md`. Read both files at the start of an
-automated action and again after restart or compaction. Follow the identity,
+automated action and again after restart or compaction. If direct reads of those
+paths are unavailable in your harness, run `coord next --issue <n>` and
+`coord next --issue <n> --protocol`. Follow the identity,
 commit prefix and submission mode in the action. Stay on its prepared branch.
 Do not create it, switch branches or pull the shared branch first. Report any
 conflicting instructions or checkout problems before proceeding.

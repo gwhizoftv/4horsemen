@@ -38,7 +38,7 @@ export const DIAGNOSTIC_MAX_BYTES = 2048;
 
 export const resourceEvidenceSchema = z
   .object({
-    vendor: z.enum(["claude", "codex", "cursor"]),
+    vendor: z.enum(["claude", "codex", "cursor", "copilot"]),
     failureClass: failureClassSchema,
     /** `reported`: a vendor failure type alone. `confirmed`: corroborated by matching window evidence. */
     classConfidence: z.enum(["reported", "confirmed"]),
@@ -186,6 +186,30 @@ export const classifyClaudeFailure = (
 /** Cursor exposes no quota fields: only explicit cancellation is classified. */
 export const classifyCursorStatus = (status: string | undefined): FailureClass =>
   status === "aborted" ? "cancelled" : "unknown";
+
+/** Conservative classification of Copilot `errorOccurred` diagnostics without inventing deadlines. */
+export const classifyCopilotFailure = (fields: FailureFields): Classification => {
+  const detail = detailOf(fields);
+  const reported = (failureClass: FailureClass): Classification =>
+    ({ failureClass, classConfidence: "reported", windows: [], detail, resetsAt: null });
+  const text = [fields.error, fields.errorDetails].filter((part): part is string => part !== null).join(" ");
+  if (/\b(?:rate.?limit|session limit|weekly.*limit|plan:\s*100%\s*used|usage limit|premium request.*limit|allowance|quota exceeded|out of quota)\b/i.test(text)) {
+    return reported("usage-window");
+  }
+  if (/\b(?:billing|subscription|payment required|spend cap|out of credits|402\b)\b/i.test(text)) {
+    return reported("billing");
+  }
+  if (/\b(?:unauthori[sz]ed|authentication|not logged in|token (?:expired|invalid|revoked)|copilot login|401\b|403\b)\b/i.test(text)) {
+    return reported("auth-account");
+  }
+  if (/\b(?:context (?:window|length|limit)|too many tokens|prompt is too long|maximum context)\b/i.test(text)) {
+    return reported("context-overflow");
+  }
+  if (/\b(?:econnreset|econnrefused|etimedout|network error|server error|service unavailable|bad gateway|50[0234]\b)\b/i.test(text)) {
+    return reported("transport");
+  }
+  return reported("unknown");
+};
 
 // ---- Codex App Server `account/rateLimits/read` ------------------------------
 

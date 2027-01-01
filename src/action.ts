@@ -267,6 +267,7 @@ const openingInstructions = (order: InternalOrder): string => {
   return `You are ${order.agent}. Stay on the prepared branch \`${order.branch}\`. Do not create, switch or pull branches.
 Your commit prefix is \`${order.commitPrefix}\`. Respect installed hooks. Report conflicts or checkout problems before proceeding.
 Read this action and its protocol at ${encodePath(order.protocolPath)} now and reread both after restart or compaction.
+If direct file reads of those paths are unavailable, run \`coord next --issue ${order.issue}\` and \`coord next --issue ${order.issue} --protocol\`.
 Read bound files directly. Pins are authoritative. Do not run \`git status\` or \`git diff\` in this clone
 except for the prescribed containment probe. Never use pinned \`git show\` for exported files.
 If an input could not be exported, use \`git show <sha>:<path>\` only for that missing input.

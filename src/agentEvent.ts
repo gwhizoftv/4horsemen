@@ -15,7 +15,7 @@ import { runsGrokLauncher } from "./setupWorkspace.js";
 import { appendJournal, isGrokSeat, readCursorsState, readStartState } from "./state.js";
 import { listIssueNumbersInWorkspace, workspaceLocationFromConfig } from "./workspace.js";
 
-export const lifecycleVendorSchema = z.enum(["codex", "claude", "cursor", "antigravity"]);
+export const lifecycleVendorSchema = z.enum(["codex", "claude", "cursor", "antigravity", "copilot"]);
 export type LifecycleVendor = z.infer<typeof lifecycleVendorSchema>;
 
 /** Grok runs coord's shell guard but reports no lifecycle events. */
@@ -179,6 +179,48 @@ export const normalizeAgentEvent = (
     return null;
   }
 
+  if (vendor === "copilot") {
+    const sessionId = stringField(raw, "sessionId", "session_id");
+    const common = {
+      eventName,
+      ...(sessionId === undefined ? {} : { sessionId })
+    };
+    if (normalizedName === "sessionstart") return { kind: "session-start", ...common };
+    if (normalizedName === "sessionend") return { kind: "session-end", ...common };
+    if (normalizedName === "userpromptsubmitted") {
+      return {
+        kind: "prompt-submitted",
+        ...common,
+        ...(action === null
+          ? {}
+          : { actionId: action.actionId, actionDigest: action.actionDigest, actionPath: action.actionPath })
+      };
+    }
+    if (normalizedName === "pretooluse") return { kind: "tool-start", ...common };
+    if (normalizedName === "posttooluse") return { kind: "tool-activity", ...common };
+    if (normalizedName === "agentstop" || normalizedName === "stop") return { kind: "stopped", ...common };
+    if (normalizedName === "erroroccurred") {
+      const errObj = object(raw.error);
+      const error = errObj !== null
+        ? stringField(errObj, "name", "code", "type", "message") ?? null
+        : stringField(raw, "error", "errorType", "code") ?? null;
+      const errorDetails = errObj !== null
+        ? stringField(errObj, "message", "details", "stack") ?? stringField(raw, "errorDetails", "message") ?? null
+        : stringField(raw, "errorDetails", "error_details", "message") ?? null;
+      return {
+        kind: "failed",
+        ...common,
+        failure: {
+          vendor: "copilot",
+          error,
+          errorDetails: errorDetails === error ? null : errorDetails,
+          lastAssistantMessage: null
+        }
+      };
+    }
+    return null;
+  }
+
   const sessionId = stringField(raw, "conversation_id", "session_id", "conversationId");
   const common = { eventName, ...(sessionId === undefined ? {} : { sessionId }) };
   // The status payload only establishes session identity; activity comes from the watchdog.
@@ -298,8 +340,9 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
     (Number.isInteger(envIssue) && envIssue > 0 ? envIssue : undefined) ??
     issueFromRaw(raw);
   const name = eventNameOf(raw, input.explicitEvent).toLowerCase();
-  if ((input.vendor === "claude" || input.vendor === "codex") &&
-      (name === "permissionrequest" || name === "interrupt")) {
+  if (((input.vendor === "claude" || input.vendor === "codex") &&
+      (name === "permissionrequest" || name === "interrupt")) ||
+      (input.vendor === "copilot" && name === "permissionrequest")) {
     const ignored = { observed: false, issue: issue ?? null, agent, state: null };
     if (issue == null || configuredAgent !== agent || input.vendor !== agent ||
         (input.issue === undefined && !(Number.isInteger(envIssue) && envIssue > 0))) return ignored;
@@ -310,7 +353,7 @@ export const handleAgentEvent = (input: HandleAgentEventInput): HandleAgentEvent
     if (start.issue !== issue || !seat || resolve(dirname(start.configPath), seat.root) !== clone ||
         !cursors.activeRoster.includes(agent) || cursors.completed || cursors.abandoned) return ignored;
     const observed = recordDisplayEvent(paths, agent, name === "interrupt" ? "interrupt" : "permission",
-      stringField(raw, "session_id"), stringField(raw, "turn_id", "prompt_id"), input.now ?? new Date().toISOString());
+      stringField(raw, "sessionId", "session_id"), stringField(raw, "turn_id", "prompt_id"), input.now ?? new Date().toISOString());
     return { ...ignored, observed };
   }
   if (issue === null || issue === undefined) {

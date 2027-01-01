@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repairHelper } from "../src/xtermOwnerUi.js";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
+import { effectOptions, writeCopilotBashWrapper, writeGhWrapper } from "../src/setupWorkspace.js";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState, type WorkspaceDeclaration } from "../src/state.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import type { HookMode } from "../src/hookSync.js";
@@ -14,6 +15,7 @@ import {
   git,
   makeLocalProduct,
   makeTempDirectory,
+  repoRoot,
   seedTrackingRef,
   type TempDirectory,
   passingVerify,
@@ -448,5 +450,123 @@ describe("coord doctor — broken clones and configs", () => {
     manifest.files["../../../victim"] = "a".repeat(64);
     writeFileSync(manifestFile, JSON.stringify(manifest, null, 2));
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
+  });
+
+  it("checks Copilot CLI availability, offline login state, hook conflicts, and enforcement wrapper integrity", () => {
+    const { fixture, clone } = installed(undefined, ["copilot"]);
+    const opts = effectOptions(() => undefined, false);
+    writeGhWrapper({ installRoot: repoRoot, clone, options: opts });
+    writeCopilotBashWrapper({ installRoot: repoRoot, clone, options: opts });
+    const home = join(fixture.workspaceRoot, "copilot-home");
+    const localBin = join(home, ".local/bin");
+    const copilotDir = join(home, ".copilot");
+    mkdirSync(localBin, { recursive: true });
+    mkdirSync(copilotDir, { recursive: true });
+    const baseEnv: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", HOME: home };
+
+    // 1. Missing copilot binary -> toolchain finding with install + login remediation.
+    const missingBin = doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home, env: baseEnv });
+    expect(missingBin.findings).toContainEqual(expect.objectContaining({
+      code: DOCTOR_CODES.toolchain,
+      subject: "copilot",
+      remediation: expect.stringContaining("copilot login")
+    }));
+
+    // Install stub copilot binary in ~/.local/bin.
+    writeFileSync(join(localBin, "copilot"), "#!/bin/sh\necho 1.0.129\n", { mode: 0o755 });
+
+    // 2. Missing login fails even when GH_TOKEN is set or bare non-loopback BYOK URL lacks credentials.
+    const withGhToken = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home,
+      env: { ...baseEnv, GH_TOKEN: "ghp_repo_only" }
+    });
+    expect(withGhToken.findings).toContainEqual(expect.objectContaining({ code: DOCTOR_CODES.toolchain, subject: "copilot" }));
+    const bareByok = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home,
+      env: { ...baseEnv, COPILOT_PROVIDER_BASE_URL: "https://llm.example.com/v1" }
+    });
+    expect(bareByok.findings).toContainEqual(expect.objectContaining({ code: DOCTOR_CODES.toolchain, subject: "copilot" }));
+
+    // 3. Stale account metadata (last_logged_in_user with empty logged_in_users) fails.
+    writeFileSync(
+      join(copilotDir, "config.json"),
+      `// managed\n${JSON.stringify({ last_logged_in_user: { login: "octocat" }, logged_in_users: [] })}\n`
+    );
+    const staleEmpty = doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home, env: baseEnv });
+    expect(staleEmpty.findings).toContainEqual(expect.objectContaining({ code: DOCTOR_CODES.toolchain, subject: "copilot" }));
+
+    // 4. storeTokenPlaintext: true without matching token fails.
+    writeFileSync(join(copilotDir, "settings.json"), JSON.stringify({ storeTokenPlaintext: true }));
+    writeFileSync(
+      join(copilotDir, "config.json"),
+      JSON.stringify({ last_logged_in_user: { login: "octocat" }, logged_in_users: [{ login: "octocat" }], copilot_tokens: {} })
+    );
+    const stalePlain = doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home, env: baseEnv });
+    expect(stalePlain.findings).toContainEqual(expect.objectContaining({ code: DOCTOR_CODES.toolchain, subject: "copilot" }));
+    rmSync(join(copilotDir, "settings.json"));
+
+    // 5. Saved keychain metadata passes with exit 0 + explicit offline warning.
+    const savedKeychain = doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home, env: baseEnv });
+    expect(savedKeychain.exitCode).toBe(0);
+    expect(savedKeychain.findings).toEqual([]);
+    expect(savedKeychain.warnings.join("\n")).toContain("not verified offline");
+
+    // 6. COPILOT_GITHUB_TOKEN passes cleanly with no auth warning.
+    const withToken = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home,
+      env: { ...baseEnv, COPILOT_GITHUB_TOKEN: "ghu_copilot_token" }
+    });
+    expect(withToken.exitCode).toBe(0);
+    expect(withToken.findings).toEqual([]);
+    expect(withToken.warnings).toEqual([]);
+
+    // 7. Foreign preToolUse handler in .github/copilot/settings.local.json reports DOCTOR_CODES.lifecycleHooks.
+    const copilotSettings = join(clone, ".github/copilot/settings.local.json");
+    const originalSettings = readFileSync(copilotSettings, "utf8");
+    const parsedSettings = JSON.parse(originalSettings) as { hooks: Record<string, unknown[]> };
+    parsedSettings.hooks.preToolUse!.push({ type: "command", bash: "echo owner-hook" });
+    writeFileSync(copilotSettings, JSON.stringify(parsedSettings, null, 2));
+    const conflictReport = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home,
+      env: { ...baseEnv, COPILOT_GITHUB_TOKEN: "ghu_copilot_token" }
+    });
+    expect(conflictReport.findings).toContainEqual(expect.objectContaining({
+      code: DOCTOR_CODES.lifecycleHooks,
+      subject: copilotSettings
+    }));
+    writeFileSync(copilotSettings, originalSettings);
+
+    // 8. Tampered .coord/bin/copilot-bash, .coord/bin/gh, and start-copilot.sh report actionable findings.
+    const bashShim = join(clone, ".coord/bin/copilot-bash");
+    const origBash = readFileSync(bashShim, "utf8");
+    writeFileSync(bashShim, `${origBash}\n# edited\n`, { mode: 0o755 });
+    const tamperedBash = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home,
+      env: { ...baseEnv, COPILOT_GITHUB_TOKEN: "ghu_copilot_token" }
+    });
+    expect(tamperedBash.findings).toContainEqual(expect.objectContaining({ code: DOCTOR_CODES.gitShim, subject: bashShim }));
+    writeFileSync(bashShim, origBash, { mode: 0o755 });
+
+    const launcherPath = join(clone, "start-copilot.sh");
+    const origLauncher = readFileSync(launcherPath, "utf8");
+    writeFileSync(launcherPath, `${origLauncher}\n# edited\n`, { mode: 0o755 });
+    const tamperedLauncher = doctor({
+      coordRoot: fixture.coordRoot,
+      productRoot: fixture.productRoot,
+      home,
+      env: { ...baseEnv, COPILOT_GITHUB_TOKEN: "ghu_copilot_token" }
+    });
+    expect(tamperedLauncher.findings).toContainEqual(expect.objectContaining({ code: DOCTOR_CODES.launcher, subject: launcherPath }));
+    writeFileSync(launcherPath, origLauncher, { mode: 0o755 });
   });
 });
