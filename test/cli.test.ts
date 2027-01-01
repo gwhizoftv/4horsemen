@@ -882,19 +882,24 @@ const leftoverRun = async (paused = false) => {
   const confirm = vi.fn(async () => false);
   const gh = vi.fn(async (argv: readonly string[]) => argv[1] === "issue" && argv.includes("--jq")
     ? { exitCode: 0, stdout: "CLOSED\t2999-01-01T00:00:00Z\n", stderr: "" } : { exitCode: 1, stdout: "", stderr: "" });
+  /** Set when attach finds agents it must relaunch, not only views to reopen. */
+  const repair = { needed: false };
   // Agent panes set COORD_ISSUE, which turns the offers off.
   const env: NodeJS.ProcessEnv = { ...process.env, COORD_ISSUE: undefined, COORD_MANUAL: undefined };
   const run = (...command: string[]) => runCli(command, {
     choose, confirm, sessionExists: async name => sessions.has(name.replace(/^=/, "")),
     io: { env, stdout: () => {}, stderr: text => errors.push(text) },
     processRunner: async argv => argv[0] === "gh" && argv.includes("--jq") ? gh(argv) : successfulStartGit(argv),
-    makeRunLoop: paths => ({ ...fakeLoop(paths), restoreTerminals: async () => { attached.push(paths.issue); }, run: async () => { ran.push(paths.issue); } }),
+    makeRunLoop: paths => ({ ...fakeLoop(paths), restoreTerminals: async before => {
+      if (repair.needed) await before?.();
+      attached.push(paths.issue);
+    }, run: async () => { ran.push(paths.issue); } }),
     terminalBackend: { ...defaultTerminalBackend, detachIssue, create: workspace =>
       Object.assign(defaultTerminalBackend.create(workspace), { hostConsole: undefined, primaryIdentity: async () => ({ ...primary }) }) }
   });
   const start = (...extra: string[]) => run("start", "2", "--profile", "solo", ...extra, ...args);
   const next = issueRuntimePaths(fixture.runtime, 2);
-  return { fixture, paths, args, sessions, primary, detachIssue, errors, ran, attached, choose, confirm, gh, run, start, next };
+  return { fixture, paths, args, sessions, primary, detachIssue, errors, ran, attached, repair, choose, confirm, gh, run, start, next };
 };
 /** Leave a claim behind as a killed process would. */
 const deadClaim = (root: string, purpose: "start" | "coordinator") => {
@@ -962,6 +967,11 @@ it("offers to close or resume a stopped issue before starting another on its clo
   }
   expect(f.detachIssue).not.toHaveBeenCalled();
   expect(existsSync(f.next.issueRoot)).toBe(false);
+  // A command that is refused anyway does not even look for sessions to offer.
+  const look = vi.spyOn(f.sessions, "has");
+  for (const command of [["start", "1"], ["1", "--agents", "claude"]]) expect(await f.run(...command, ...f.args)).toBe(2);
+  expect(look).not.toHaveBeenCalled();
+  look.mockRestore();
   f.choose.mockResolvedValueOnce("Resume issue 1 instead");
   expect(await f.start()).toBe(0);
   expect(f.ran).toEqual([1]);
@@ -1019,6 +1029,44 @@ it.each(["the same", "another"])("refuses to start beside a live run from %s con
     expect(existsSync(f.next.issueRoot)).toBe(false);
     expect(await f.start("--agents", "claude"), f.errors.join("")).toBe(0);
   } finally { live.release(); }
+});
+
+it("refuses to start beside a stopped session from another config on the same clones, and never closes it", async () => {
+  const f = await leftoverRun();
+  const own = f.fixture.configPath;
+  f.args[1] = join(f.fixture.root, "other.json");
+  copyFileSync(own, f.args[1]);
+  expect(await f.start()).toBe(2);
+  expect(f.errors.join("")).toContain("Issue 1 still has agents open (session coord-1) and uses the same clones (codex)");
+  expect(f.errors.join("")).toContain(`coord detach 1 --config '${own}'`);
+  expect(existsSync(f.next.issueRoot)).toBe(false);
+  expect(await f.start("--agents", "claude"), f.errors.join("")).toBe(0);
+  expect(f.choose).not.toHaveBeenCalled();
+  expect(f.detachIssue).not.toHaveBeenCalled();
+});
+
+it.each(["codex", "claude"])("attach relaunches agents only when their clones are free (issue 2 uses %s)", async agent => {
+  const f = await leftoverRun();
+  f.sessions.clear();
+  expect(await f.start("--agents", agent), f.errors.join("")).toBe(0);
+  f.sessions.add("coord-2");
+  // Reopening views launches nothing, so it is always allowed.
+  expect(await f.run("attach", "1", ...f.args), f.errors.join("")).toBe(0);
+  f.repair.needed = true;
+  expect(await f.run("attach", "1", ...f.args)).toBe(agent === "codex" ? 2 : 0);
+  expect(f.attached).toEqual(agent === "codex" ? [1] : [1, 1]);
+  if (agent === "codex") expect(f.errors.join("")).toContain("Issue 2 still has agents open (session coord-2) and uses the same clones (codex)");
+});
+
+it("does not abandon a completed run", async () => {
+  const f = await leftoverRun();
+  mutateCursorsState(f.paths, state => ({ ...state, completed: true }));
+  const state = readCursorsState(f.paths), journal = readJournal(f.paths);
+  expect(await f.run("abandon", "--issue", "1", "--coord-runtime", f.paths.coordRoot)).toBe(2);
+  expect(f.errors.join("")).toMatch(/Issue 1 is already complete[^]*coord detach 1 --config/);
+  expect(readCursorsState(f.paths)).toEqual(state);
+  expect(readJournal(f.paths)).toEqual(journal);
+  expect(f.detachIssue).not.toHaveBeenCalled();
 });
 
 it.each<[string, boolean, (paths: ReturnType<typeof issueRuntimePaths>) => void]>([
