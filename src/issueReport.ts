@@ -250,11 +250,9 @@ export const renderIssueReport = (
     `Final commit (PR head): ${pin ?? "(none)"}`,
     `Published branch: ${branch ?? "(not pushed yet)"}`
   ];
-  const startingModels = start.agents
-    .filter((agent) => agent.model !== undefined)
-    .map((agent) => `${agent.id}=${agent.model}`);
-  if (startingModels.length > 0) {
-    lines.push(`Starting models: ${startingModels.join(", ")}`);
+  for (const [label, key] of [["Starting models", "model"], ["Starting effort", "effort"]] as const) {
+    const configured = start.agents.flatMap((agent) => agent[key] === undefined ? [] : [`${agent.id}=${agent[key]}`]);
+    if (configured.length > 0) lines.push(`${label}: ${configured.join(", ")}`);
   }
   const retry = currentFinalRetry(cursors);
   if (retry && retry.issueSessionId === start.issueSessionId && retry.baselineSha === start.baselineSha) {

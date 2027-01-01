@@ -156,6 +156,9 @@ coordinator running while the agents work; press `?` for interactive help.
 
 For work assigned directly in agent chats without an issue, use
 [`coord manual`](docs/coord-driver.md#owner-driven-manual-lifecycle).
+To choose each agent's model and effort, see
+[Starting model and effort](docs/setup-workspace.md#starting-model-and-effort). For
+`coord remote`, set them on the server.
 [Explicit start/run commands](docs/coord-driver.md#starting-and-running) and
 [hold recovery](docs/coord-driver.md#delivery-safety-and-unknown-holds) are in the
 operator guide; stopping the coordinator does not stop its agent harnesses.

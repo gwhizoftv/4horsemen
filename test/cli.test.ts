@@ -4064,6 +4064,13 @@ describe("CLI", () => {
   });
 });
 
+/** Edit one agent's starting model or effort in the workspace config, as an owner would. */
+const setStartingSettings = (configPath: string, id: string, settings: { model?: string; effort?: string }): void => {
+  const config = JSON.parse(readFileSync(configPath, "utf8")) as { agents: { id: string }[] };
+  Object.assign(config.agents.find((agent) => agent.id === id)!, settings);
+  writeFileSync(configPath, JSON.stringify(config));
+};
+
 describe("Grok launch preparation", () => {
   /**
    * An upgraded Cursor participant with a generated launcher, its guard and a started issue.
@@ -4111,14 +4118,16 @@ describe("Grok launch preparation", () => {
 
   it("grants exactly this participant's completion drop and responses, and repeats without rewriting", async () => {
     const f = await launchFixture();
+    setStartingSettings(f.configPath, "cursor", { effort: "high" });
     expect(await f.start()).toMatchObject({ code: 0 });
     expect(existsSync(f.profile)).toBe(false); // startup only checks; the launcher writes
+    setStartingSettings(f.configPath, "cursor", { effort: "low" }); // the issue keeps the effort it started with
     const first = await f.launch();
     expect(first, first.error).toMatchObject({ code: 0 });
-    expect(first.output).toMatch(/^profile=coord-issue-1-cursor-[0-9a-f]{10}\n$/);
+    expect(first.output).toMatch(/^profile=coord-issue-1-cursor-[0-9a-f]{10}\neffort=high\n$/);
     const own = agentRuntimePaths(f.paths, "cursor");
     const text = readFileSync(f.profile, "utf8");
-    expect(text).toContain(`[profiles.${first.output.trim().slice("profile=".length)}]\nextends = "workspace"\n`);
+    expect(text).toContain(`[profiles.${first.output.split("\n")[0]!.slice("profile=".length)}]\nextends = "workspace"\n`);
     expect(text.split("\n").filter((line) => line.startsWith("read_write"))).toEqual([
       `read_write = [${JSON.stringify(realpathSync(own.completeDir))}, ${JSON.stringify(realpathSync(own.responsesDir))}]`]);
     expect(statSync(f.profile).mode & 0o777).toBe(0o600);
@@ -4149,7 +4158,7 @@ describe("Grok launch preparation", () => {
     // Locations that are partial, or a peer's, never fall back to a broader grant.
     expect(await f.launch({ COORD_ISSUE: "1", COORD_GROK_RUNTIME: f.paths.coordRoot })).toMatchObject({ code: 2, output: "" });
     expect(await f.launch({ ...supplied, COORD_GROK_RESPONSES: agentRuntimePaths(f.paths, "claude").responsesDir })).toMatchObject({ code: 2, output: "" });
-    expect(await f.launch({})).toMatchObject({ code: 0, output: "manual\n" });
+    expect(await f.launch({})).toMatchObject({ code: 0, output: "manual\neffort=low\n" });
     expect(await f.launch({ COORD_ISSUE: "2" })).toMatchObject({ code: 2, output: "" });
     mutateCursorsState(f.paths, (state) => ({ ...state, abandoned: true }));
     expect(await f.launch()).toMatchObject({ code: 2, output: "", error: expect.stringContaining("no longer active") });
@@ -4676,12 +4685,15 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
     const product = registeredWorkspace({ agents: ["claude", "codex"] });
     generatedFiles(product.clones[1]!, "codex");
+    // A remote launch uses this server's own workspace config.
+    const settings = { id: "codex", model: "gpt-5.4", effort: "high" };
+    setStartingSettings(product.configPath, "codex", settings);
     const paths = issueRuntimePaths(product.coordRoot, 1);
     const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
     const open = vi.spyOn(terminal, "openOwnerAgentClients");
     vi.spyOn(terminal, "preflight").mockResolvedValue();
-    vi.spyOn(terminal, "ensureSession").mockResolvedValue();
+    const session = vi.spyOn(terminal, "ensureSession").mockResolvedValue();
     vi.spyOn(terminal, "remoteLink").mockResolvedValue(link);
     let child: ReturnType<typeof claimRunner> | undefined;
     let disconnected = false;
@@ -4718,8 +4730,9 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       await launch("manual");
       await launch("manual");
       expect(host).not.toHaveBeenCalled();
+      expect(session.mock.calls[0]!.slice(0, 2)).toMatchObject(["manual", [{ id: "claude" }, settings]]);
       await launch("1", "codex");
-      expect(readStartState(paths).originalRoster).toEqual(["codex"]);
+      expect(readStartState(paths)).toMatchObject({ originalRoster: ["codex"], agents: [settings] });
       expect(disconnected).toBe(true);
       expect(currentRunner(product.coordRoot, 1)?.token).toBe(child!.row.token);
       disconnected = false;
@@ -5172,6 +5185,7 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
 
     // 4. Valid concrete model from $COPILOT_HOME/settings.json freezes into start.json and records version without update.
     runnerCalls.length = 0;
+    setStartingSettings(f.configPath, "copilot", { effort: "high" });
     expect(await runCli(["start", "1", "--profile", "solo", "--config", f.configPath, "--coord-runtime", f.coordRoot], {
       home: f.home,
       makeRunLoop: fakeLoop,
@@ -5184,24 +5198,26 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
     expect(frozen.agentVersions?.copilot).toBe("GitHub Copilot CLI 1.0.129.");
     expect(runnerCalls.some((argv) => argv[5] === "copilot" && argv[7] === "update")).toBe(false);
 
-    // 5. Changing $COPILOT_HOME/settings.json later does not change frozen model returned by copilot-launch.
+    // 5. Later settings do not change the frozen model and effort returned by copilot-launch.
     writeFileSync(join(f.home, ".copilot/settings.json"), JSON.stringify({ model: "other-model" }));
+    setStartingSettings(f.configPath, "copilot", { effort: "low" });
     const launchOut: string[] = [];
     expect(await runCli(["copilot-launch", "--clone", f.clone], {
       io: { stdout: (line) => launchOut.push(line), stderr: () => undefined, env: { ...process.env, COORD_ISSUE: "1", COORD_MANUAL: "" } }
     })).toBe(0);
     const lines = launchOut.join("").trim().split("\n");
     expect(lines).toContain("model=gpt-5.4");
+    expect(lines).toContain("effort=high");
     expect(lines).toContain("allow_shell=pnpm");
     expect(lines).not.toContain("allow_shell=bash");
     expect(lines.some((line) => line.startsWith("launcher=") && line.endsWith("start-copilot.sh"))).toBe(true);
 
-    // Manual mode copilot-launch prints manual when hook-clean.
+    // Manual mode copilot-launch prints manual and the current settings when hook-clean.
     const manualOut: string[] = [];
     expect(await runCli(["copilot-launch", "--clone", f.clone], {
       io: { stdout: (line) => manualOut.push(line), stderr: () => undefined, env: { ...process.env, COORD_ISSUE: "", COORD_MANUAL: "1" } }
     })).toBe(0);
-    expect(manualOut.join("").trim()).toBe("manual");
+    expect(manualOut.join("")).toBe("manual\neffort=low\n");
 
     // 6. copilot-launch refuses in BOTH issue mode AND manual mode when hook conflict exists.
     mkdirSync(join(f.clone, ".claude"), { recursive: true });

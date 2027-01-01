@@ -403,14 +403,19 @@ it("reports empty checks and pending future entry points without fabricating a p
   expect(report).not.toContain("Added checks verified");
 });
 
-it("displays Copilot's concrete frozen starting model in the issue report", () => {
+it("displays each agent's frozen starting model and effort in the issue report, and omits an unset setting", () => {
   const base = start("owner-only");
-  const withCopilot = {
-    ...base,
-    agents: [...base.agents, { id: "copilot", root: "/c-copilot", launcher: "start-copilot.sh", delivery: "both" as const, model: "gpt-5.4" }]
+  const starting = (...settings: { model?: string; effort?: string }[]) => {
+    const added = settings.map((setting, index) => {
+      const id = ["copilot", "muse"][index]!;
+      return { id, root: `/c-${id}`, launcher: `start-${id}.sh`, delivery: "both" as const, ...setting };
+    });
+    return renderIssueReport({ ...base, agents: [...base.agents, ...added] }, complete()).split("\n").filter((line) => line.startsWith("Starting "));
   };
-  const report = renderIssueReport(withCopilot, complete());
-  expect(report).toContain("Starting models: copilot=gpt-5.4");
+  expect(starting({ model: "gpt-5.4", effort: "high" }, { effort: "ultra" }))
+    .toEqual(["Starting models: copilot=gpt-5.4", "Starting effort: copilot=high, muse=ultra"]);
+  expect(starting({ effort: "high" })).toEqual(["Starting effort: copilot=high"]);
+  expect(starting()).toEqual([]);
 });
 
 it("explains a shared failure of the review checks and how to resume, only while that target is current", () => {

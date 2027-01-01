@@ -231,6 +231,9 @@ export const savedAgentId = (saved: readonly string[], requested: string): strin
   saved.find((id) => agentSeat(id) === agentSeat(requested)) ?? requested;
 const uniqueSeats = (ids: readonly string[]): boolean => new Set(ids.map(agentSeat)).size === ids.length;
 
+/** Seats whose launcher can apply each starting setting. */
+const EFFORT_SEATS = ["claude", "codex", "antigravity", "muse", "grok", "copilot"];
+const MODEL_SEATS = [...EFFORT_SEATS, "opencode"];
 const PROVIDER_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[^\s/\p{Cc}]+)+$/u;
 
 export const ownerUiKindSchema = z.enum(["terminal", "xterm", "none"]);
@@ -258,9 +261,12 @@ export const agentConfigSchema = z
     launcher: z.string().min(1),
     delivery: deliverySchema.default("pull"),
     harnessProcess: z.string().min(1).optional(),
-    /** One literal `--model` value: any Grok CLI id, or OpenCode's provider/model (nested paths and : variants allowed). */
+    /** One literal model id, as the agent's own CLI spells it. OpenCode's is provider/model (nested paths and : variants allowed). */
     model: z.string().regex(/^[A-Za-z0-9][^\s\p{Cc}]*$/u,
       "model must be one id without a leading option, whitespace or control characters").optional(),
+    /** Starting effort. Levels differ by CLI, model and release, so the agent's CLI decides which exist. */
+    effort: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]*$/,
+      "effort must be one level name of letters, digits, - or _, starting with a letter").optional(),
     /** tmux send-keys before the nudge text (e.g. vim insert `i`). */
     nudgePrelude: z.array(z.string().min(1)).optional(),
     /** tmux send-keys after the nudge text (e.g. Enter or C-j). */
@@ -291,8 +297,11 @@ export const agentConfigSchema = z
   })
   .strict()
   .superRefine((agent, ctx) => {
-    if (agent.model !== undefined && agent.id !== "opencode" && !isGrokSeat(agent.id) && agent.id !== "copilot") {
-      ctx.addIssue({ code: "custom", path: ["model"], message: "model is only supported on the opencode, grok, and copilot agents" });
+    for (const [key, seats] of [["model", MODEL_SEATS], ["effort", EFFORT_SEATS]] as const) {
+      if (agent[key] === undefined || seats.includes(agentSeat(agent.id))) continue;
+      ctx.addIssue({ code: "custom", path: [key], message: agent.id === "opencode"
+        ? "effort is not supported on opencode: its interactive CLI has no effort option"
+        : `${key} is only supported on these agents: ${seats.join(", ")}` });
     }
     if (agent.model !== undefined && agent.id === "copilot" && agent.model.toLowerCase() === "auto") {
       ctx.addIssue({ code: "custom", path: ["model"],

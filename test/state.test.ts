@@ -98,9 +98,30 @@ describe("operational state", () => {
       expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
       expect(() => startStateSchema.parse({ ...legacy, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
     }
-    expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id: "claude", model: "provider/model" }] }))
-      .toThrow(/only supported on the opencode, grok, and copilot agents/);
     expect(startStateSchema.parse(legacy)).toEqual(legacy);
+  });
+
+  it("accepts a starting model and effort on every agent that can apply them, in config and frozen start state", () => {
+    const legacy = readStartState(initialize().paths);
+    const config = { project: "p", origin: "file:///origin.git", branch: "issue-{issue}/{agent}", checks: [] };
+    const agentWith = (id: string, settings: { model?: string; effort?: string }) =>
+      ({ id, root: `/clones/${id}`, launcher: `start-${id}.sh`, ...settings });
+    for (const id of ["claude", "codex", "antigravity", "muse", "cursor", "grok", "copilot", "opencode"]) {
+      const agent = agentWith(id, { model: "vendor/model", ...(id === "opencode" ? {} : { effort: "high" }) });
+      const { agents } = coordinatorConfigSchema.parse({ ...config, agents: [agent] });
+      const frozen = startStateSchema.parse({ ...legacy, agents, originalRoster: [id] });
+      expect(startStateSchema.parse(JSON.parse(JSON.stringify(frozen))).agents).toMatchObject([agent]);
+    }
+    const refused = [
+      ...["", "--model", "very high", 'hi"gh', "high\n", "hi\u0000gh"].map((effort) => [agentWith("claude", { effort }), /effort must be one level name/] as const),
+      [agentWith("opencode", { effort: "high" }), /no effort option/],
+      [agentWith("gemini", { model: "m" }), /model is only supported on these agents: claude, .*opencode/],
+      [agentWith("gemini", { effort: "high" }), /effort is only supported on these agents: claude, .*copilot/]
+    ] as const;
+    for (const [agent, message] of refused) {
+      expect(() => coordinatorConfigSchema.parse({ ...config, agents: [agent] })).toThrow(message);
+      expect(() => startStateSchema.parse({ ...legacy, agents: [agent] })).toThrow(message);
+    }
   });
 
   it("keeps one Grok participant under its saved id, with an optional single-token model", () => {

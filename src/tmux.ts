@@ -4,7 +4,7 @@ import { constants as osConstants, platform, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
-import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher, hasTerminalDeliveryAdapter } from "./setupWorkspace.js";
+import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher, hasTerminalDeliveryAdapter, START_SETTINGS_MARKER } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
@@ -1351,6 +1351,12 @@ export const resolveAgentLauncher = (agent: AgentConfig): string => {
     throw new Error(`Launcher for ${agent.id} escapes agent root: ${launcher}`);
   }
   if (isGrokSeat(agent.id)) assertGrokLauncher(root, launcher);
+  // Grok, Copilot and OpenCode launchers applied a model before the marker existed.
+  const needsMarker = agent.effort !== undefined ||
+    (agent.model !== undefined && ["claude", "codex", "antigravity", "muse"].includes(agent.id));
+  if (needsMarker && !readFileSync(launcher, "utf8").includes(START_SETTINGS_MARKER)) {
+    throw new Error(`Outdated launcher ${launcher}: it cannot apply the model or effort configured for ${agent.id}. Run coord install, then retry.`);
+  }
   return launcher;
 };
 
@@ -2728,8 +2734,13 @@ export class TmuxController implements TerminalAdapter {
           `COORD_GROK_COMPLETE=${runtime.completeDir}`, `COORD_GROK_RESPONSES=${runtime.responsesDir}`]
       : ["env", `COORD_COPILOT_RUNTIME=${grok!.paths.coordRoot}`,
           `COORD_COPILOT_COMPLETE=${runtime.completeDir}`, `COORD_COPILOT_RESPONSES=${runtime.responsesDir}`];
-    const command = agent.id === "opencode" || isGrokSeat(agent.id) || agent.id === "copilot"
-      ? [...context, launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
+    // The launcher translates these two options into its vendor's own flags.
+    const settings = [
+      ...(agent.model === undefined ? [] : ["--model", agent.model]),
+      ...(agent.effort === undefined ? [] : ["--effort", agent.effort])
+    ];
+    const command = agent.id === "opencode" || isGrokSeat(agent.id) || agent.id === "copilot" || settings.length > 0
+      ? [...context, launcher, ...settings].map(shellQuote).join(" ")
       : launcher;
     return [
       ["set-option", "-w", "-t", target, "remain-on-exit", "on"],

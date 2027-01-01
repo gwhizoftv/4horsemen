@@ -2641,12 +2641,12 @@ describe("tmux boundary", () => {
     roots.push(root);
     const paths = issueRuntimePaths(join(root, "runtime"), 1, join(root, "completes"));
     const agents = ["claude", "cursor"].map((id) => ({ id, root: join(root, id), launcher: `start-${id}.sh`, delivery: "both" as const,
-      ...(id === "cursor" ? { model: "grok-build" } : {}) }));
+      ...(id === "cursor" ? { model: "grok-build", effort: "high" } : {}) }));
     for (const agent of agents) { mkdirSync(agent.root); writeFileSync(join(agent.root, agent.launcher), "#!/bin/sh\n", { mode: 0o700 }); }
     const stale = join(agents[1]!.root, "start-cursor.sh");
     writeFileSync(stale, '#!/bin/bash\nlauncher_environment "cursor" "agent"\n');
     expect(() => resolveAgentLauncher(agents[1]!)).toThrow(/Outdated Grok launcher .*coord install/);
-    writeFileSync(stale, "#!/bin/bash\n# coord-grok-launcher-v1\n");
+    writeFileSync(stale, "#!/bin/bash\n# coord-grok-launcher-v1\n# coord-start-settings-v1\n");
     const calls: string[] = [];
     const prepared: string[] = [];
     const controller = new TmuxController(async (args) => {
@@ -2659,7 +2659,7 @@ describe("tmux boundary", () => {
     const grok = launches.find((call) => call.includes("start-cursor.sh"))!;
     expect(grok).toContain(`COORD_GROK_RUNTIME=${paths.coordRoot}`);
     expect(grok).toContain(`COORD_GROK_COMPLETE=${join(paths.completesIssueRoot, "cursor")}`);
-    expect(grok).toMatch(/--model'? '?grok-build/);
+    expect(grok).toMatch(/--model'? '?grok-build'? '?--effort'? '?high/);
   });
 
   it("checks a missing or dead Grok pane before restarting any other agent, and leaves a live one alone", async () => {
@@ -2710,34 +2710,44 @@ describe("tmux boundary", () => {
     writeFileSync(notExecutable, "#!/bin/sh\n");
     chmodSync(notExecutable, 0o600);
     expect(() => resolveAgentLauncher({ ...base, launcher: "not-executable.sh" })).toThrow("non-executable");
+    // An earlier coord's launcher could drop these settings silently. OpenCode's always passed a model on.
+    for (const settings of [{ model: "gpt-5.4" }, { effort: "high" }]) {
+      expect(() => resolveAgentLauncher({ ...base, ...settings })).toThrow(/Outdated launcher .*coord install/);
+    }
+    expect(resolveAgentLauncher({ ...base, id: "opencode", model: "vendor/model" })).toBe(launcher);
+    writeFileSync(launcher, "#!/bin/sh\n# coord-start-settings-v1\n");
+    expect(resolveAgentLauncher({ ...base, model: "gpt-5.4", effort: "high" })).toBe(launcher);
   });
 });
 
 const tmuxInstalled = spawnSync("tmux", ["-V"]).status === 0;
 
-it.each(["start", "manual", "dead-pane"])("passes OpenCode model arguments literally on %s", async (mode) => {
+it.each([
+  ["opencode", "start"], ["opencode", "manual"], ["opencode", "dead-pane"], ["claude", "dead-pane"]
+])("passes %s starting arguments literally on %s", async (id, mode) => {
   const root = mkdtempSync(join(tmpdir(), "coord-opencode's launch-"));
   roots.push(root);
   const capture = join(root, "args");
-  writeFileSync(join(root, "start-opencode.sh"), '#!/bin/sh\nfor arg do printf \'%s\\0\' "$arg"; done > "$CAPTURE"\n', { mode: 0o700 });
+  const effort = id === "opencode" ? undefined : "high";
+  writeFileSync(join(root, `start-${id}.sh`), '#!/bin/sh\n# coord-start-settings-v1\nfor arg do printf \'%s\\0\' "$arg"; done > "$CAPTURE"\n', { mode: 0o700 });
   for (const model of [undefined, "openrouter/vendor/model:free'$(touch${IFS}injected)\""]) {
     let command = "";
     const controller = new TmuxController(async (args) => {
       if (args[0] === "has-session") return { exitCode: 1, stdout: "", stderr: "" };
-      if (args[0] === "list-windows") return ok(mode === "dead-pane" ? "opencode\n" : "");
-      if (args[0] === "display-message") return ok("1\topencode\t0\t0");
+      if (args[0] === "list-windows") return ok(mode === "dead-pane" ? `${id}\n` : "");
+      if (args[0] === "display-message") return ok(`1\t${id}\t0\t0`);
       for (const part of commandsIn(args)) {
         if (part[0] === "respawn-pane" && part.at(-1) !== "sleep 60") command = part.at(-1)!;
       }
       return ok();
     }, "opencode-test", null, null, noopSleep);
-    const agent = { id: "opencode", root, launcher: "start-opencode.sh", delivery: "pull" as const, model };
+    const agent = { id, root, launcher: `start-${id}.sh`, delivery: "pull" as const, model, effort };
     if (mode === "start") await controller.startSession(3, [agent]);
     else await controller.ensureSession(mode === "manual" ? "manual" : 3, [agent]);
     expect(command).not.toBe("");
     const run = spawnSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8", env: { ...process.env, CAPTURE: capture } });
     expect(run.status, run.stderr).toBe(0);
-    expect(readFileSync(capture, "utf8")).toBe(model === undefined ? "" : `--model\0${model}\0`);
+    expect(readFileSync(capture, "utf8")).toBe((model === undefined ? "" : `--model\0${model}\0`) + (effort === undefined ? "" : `--effort\0${effort}\0`));
     expect(existsSync(join(root, "injected"))).toBe(false);
   }
 });
@@ -3000,7 +3010,9 @@ describe("restarting a final reviewer in place", () => {
   });
 
   it.skipIf(!tmuxInstalled)("scopes Antigravity's review token to the respawned process, even in the same pane", async () => {
-    const agent = reviewer("sleep", "#!/bin/sh\nprintf 'Antigravity CLI\\n> \\n? for shortcuts\\n'\nprintf '%s' \"$COORD_REVIEW_LAUNCH\" > launch\nexec sleep 60\n", "antigravity");
+    // The launcher records its token, then its arguments, which cross tmux's own quoting on a restart.
+    const settings = { model: "gemini'$(touch${IFS}injected)\"", effort: "high" }, passed = `--model|${settings.model}|--effort|high|`;
+    const agent = { ...reviewer("sleep", "#!/bin/sh\n# coord-start-settings-v1\nprintf 'Antigravity CLI\\n> \\n? for shortcuts\\n'\nprintf '%s|' \"$COORD_REVIEW_LAUNCH\" \"$@\" > launch\nexec sleep 60\n", "antigravity"), ...settings };
     const socket = `coord-agy-${process.pid}-${Date.now()}`;
     const runner: TmuxRunner = (args, input) => runTmux(["-L", socket, "-f", "/dev/null", ...args], input);
     const controller = new TmuxController(runner, null, null, null, noopSleep, "grp", null);
@@ -3009,13 +3021,14 @@ describe("restarting a final reviewer in place", () => {
     const token = randomUUID();
     try {
       await controller.startSession(3, [agent]);
-      await expect.poll(() => existsSync(launch) && readFileSync(launch, "utf8")).toBe("");
+      await expect.poll(() => existsSync(launch) && readFileSync(launch, "utf8")).toBe(`|${passed}`);
       const first = (await controller.identifyPane(target))!;
       expect(await controller.restartPane(3, agent, first, token, () => undefined)).toEqual({ status: "restarted" });
-      await expect.poll(() => readFileSync(launch, "utf8")).toBe(token);
+      await expect.poll(() => readFileSync(launch, "utf8")).toBe(`${token}|${passed}`);
+      expect(existsSync(join(agent.root, "injected"))).toBe(false);
       expect(await controller.identifyPane(target)).toMatchObject({ token });
       expect((await runner(["respawn-pane", "-k", "-t", target, join(agent.root, agent.launcher)])).exitCode).toBe(0);
-      await expect.poll(() => readFileSync(launch, "utf8")).toBe("");
+      await expect.poll(() => readFileSync(launch, "utf8")).toBe("|");
       expect(await controller.identifyPane(target)).toMatchObject({ token: null });
     } finally { await runner(["kill-server"]); }
   });
@@ -4331,12 +4344,13 @@ describe("Copilot CLI terminal adapter", () => {
     expect(remindCalls.filter((args) => args[0] === "send-keys")).toHaveLength(2);
   });
 
-  it("passes frozen --model literally and runs recovery.prepare(copilot) before dead-pane respawn", async () => {
+  it("passes the frozen --model and --effort literally and runs recovery.prepare(copilot) before dead-pane respawn", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-tmux-copilot-"));
     try {
       const launcher = join(root, "start-copilot.sh");
-      writeFileSync(launcher, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      const agent = { ...copilotAgent, root };
+      writeFileSync(launcher, "#!/bin/sh\n# coord-start-settings-v1\nexit 0\n", { mode: 0o755 });
+      const agent = { ...copilotAgent, root, effort: "high" };
+      const settings = /--model'? '?gpt-5\.4'? '?--effort'? '?high/;
       const prepared: string[] = [];
       const calls: string[][] = [];
       const controller = new TmuxController(async (args) => {
@@ -4354,8 +4368,7 @@ describe("Copilot CLI terminal adapter", () => {
       });
       expect(prepared).toEqual(["copilot"]);
       const respawn = calls.find((args) => args.includes("respawn-pane") && args.some((part) => part.includes("--model")));
-      expect(respawn?.join(" ")).toContain("--model");
-      expect(respawn?.join(" ")).toContain("gpt-5.4");
+      expect(respawn?.join(" ")).toMatch(settings);
       expect(respawn?.join(" ")).toContain(`COORD_COPILOT_RUNTIME=${paths.coordRoot}`);
       expect(respawn?.join(" ")).toContain("COORD_COPILOT_COMPLETE=");
       expect(respawn?.join(" ")).toContain("COORD_COPILOT_RESPONSES=");
@@ -4370,6 +4383,7 @@ describe("Copilot CLI terminal adapter", () => {
       }, null, null, null, noopSleep);
       await startController.startSession(338, [agent], undefined, { paths });
       const startRespawn = startCalls.find((args) => args.includes("respawn-pane") && args.some((part) => part.includes("--model")));
+      expect(startRespawn?.join(" ")).toMatch(settings);
       expect(startRespawn?.join(" ")).toContain(`COORD_COPILOT_RUNTIME=${paths.coordRoot}`);
       expect(startRespawn?.join(" ")).toContain("COORD_COPILOT_COMPLETE=");
       expect(startRespawn?.join(" ")).toContain("COORD_COPILOT_RESPONSES=");

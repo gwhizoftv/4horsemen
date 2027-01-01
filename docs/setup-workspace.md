@@ -261,6 +261,9 @@ coord remote my-server 42 ~/work/my-app --agents codex,claude
 coord remote my-server manual ~/work/my-app
 ```
 
+A remote run uses the server's workspace config. Set each agent's
+[starting model and effort](#starting-model-and-effort) there, not on the desktop.
+
 Use the repository path **on the server**. A typed path under your desktop home
 directory is interpreted relative to the server home so shell `~` expansion
 works across machines. Quote paths containing spaces. The first command starts
@@ -516,8 +519,8 @@ verification, caching, documentation and other policy overrides. Setup keeps
 saved workspace policy unless you replace it with a declaration or new choices.
 Keep the declaration if you want to apply those overrides again.
 
-For agents you keep on the roster, both commands preserve `model`, `xterm` and
-`codexQuota`. Setup rebuilds `root` from the clone location and retains the
+For agents you keep on the roster, both commands preserve `model`, `effort`, `xterm`
+and `codexQuota`. Setup rebuilds `root` from the clone location and retains the
 existing launcher and Grok/Cursor seat rules. Custom `delivery`, `nudgePrelude`,
 `nudgeSubmit`, `harnessProcess` and `terminalProfile` survive. Values matching
 retired defaults for that agent move to current defaults. Each reset prints
@@ -640,6 +643,44 @@ hooks:
 - **Containment:** Muse's own `git status --porcelain` request was refused by
   the PATH Git shim.
 
+### Starting model and effort
+
+Set `model`, `effort` or both on an agent in the workspace `config.json`. Keep its
+other fields:
+
+```json
+{ "id": "codex", "model": "<model id>", "effort": "high" }
+```
+
+Both are optional. Without them, the agent's CLI uses its own defaults. Coord
+passes each value on unchanged, so use the model ids and effort levels that your
+installed CLI lists. Coord does not check that they exist. Some CLIs report an
+unknown value in the agent's terminal, and others may ignore it.
+
+| Agent | Model | Effort |
+| --- | --- | --- |
+| `claude`, `antigravity` | `--model` | `--effort` |
+| `muse`, `grok` / `cursor`, `copilot` | `--model` | `--reasoning-effort` |
+| `codex` | `--model` | `-c model_reasoning_effort="<level>"` |
+| `opencode` | `--model` | not available |
+
+- **Codex** has no effort option. Its help marks the `-c` override as deprecated.
+- **Antigravity** lists display names beside its ids. Use the id, which has no spaces.
+- **OpenCode** has no effort option on its interactive CLI. With a model, 2.x opens
+  its `mini` interface, because the full one rejects `--model`. This was checked on
+  2.2.2 with `--standalone` only. Whether the default background service applies the
+  model still needs an owner-attended check.
+
+An issue keeps the values it started with, including when a terminal is repaired.
+Config changes apply to new issues and to the next `coord manual`. You can still
+switch inside a running session. `coord status` shows an issue's starting values,
+not later switches.
+
+After upgrading coord, run `coord install` before using these settings. Launchers
+made by an earlier version can ignore them, so coord refuses to start an agent whose
+launcher needs replacing. If you run a launcher yourself, pass `--model` and
+`--effort` to it. Only the Grok and Copilot launchers read the config.
+
 ### OpenCode and OpenRouter
 
 OpenCode is an opt-in participant with attended, pull-only delivery. Install
@@ -681,10 +722,10 @@ reported by `opencode models openrouter`:
 }
 ```
 
-The optional `model` field is supported only for OpenCode. It accepts a provider
-and model separated by `/`, including further slashes and suffixes such as
-`:free` or `:nitro`, without whitespace or control characters. Coordination
-validates that shape; OpenCode validates whether the provider/model exists.
+OpenCode's [`model`](#starting-model-and-effort) is a provider and model separated
+by `/`, including further slashes and suffixes such as `:free` or `:nitro`, without
+whitespace or control characters. Coordination validates that shape; OpenCode
+validates whether the provider/model exists.
 The model is passed as one literal `--model` argument, and is preserved when
 reinstalling a selected OpenCode agent. Delete the field to return to OpenCode's
 own selection defaults. No OpenCode configuration file is generated or rewritten.
@@ -755,7 +796,8 @@ coord onboard /path/to/app --agents codex,claude,copilot
   (`model`). Pick a model from Copilot's `/model` list that differs from your
   other agents. Coordination freezes that model in `start.json` and passes it
   literally with `--model <id>` on initial launch and dead-pane repair even if
-  `config.json` or `$COPILOT_HOME/settings.json` changes later.
+  `config.json` or `$COPILOT_HOME/settings.json` changes later. An optional
+  [`effort`](#starting-model-and-effort) is frozen the same way.
 - **Version recording without self-update:** `start-copilot.sh` sets
   `COPILOT_AUTO_UPDATE=false` and passes `--no-auto-update`. Fresh issue start
   records `copilot --version` into `start.agentVersions` without running
@@ -830,8 +872,7 @@ hooks. Coord keeps a launcher that you wrote or that Git tracks, but it
 will not start Grok through it, because it cannot verify the sandbox. Move it
 aside and run `coord install` to generate one. If both `<app>-cursor` and `<app>-grok` clones exist, move one aside first.
 
-To choose a model, set `"model"` on the agent in the workspace `config.json`. A
-started issue keeps the model it started with.
+To choose a model or effort, see [Starting model and effort](#starting-model-and-effort).
 
 Startup checks, the sandbox and its limits are described in
 [coord-driver.md](coord-driver.md#checking-and-sandboxing-grok).

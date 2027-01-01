@@ -85,8 +85,9 @@ Internal step/gate/evidence identifiers remain in `cursors.json`.
 Start from `config.example.json`:
 
 - `origin`: canonical Git origin used by the bare mirror
-- `agents[]`: stable id, clone root, executable launcher, delivery policy, and
-  optional foreground harness process
+- `agents[]`: stable id, clone root, executable launcher and delivery policy, with
+  an optional foreground harness process and
+  [starting model and effort](setup-workspace.md#starting-model-and-effort)
 - `branch`: must contain `{issue}` and `{agent}`
 - `profile`: persisted default (`solo`, `reviewed`, or `consensus`) used by
   product-resolved start and `coord N`
@@ -464,7 +465,8 @@ Custom agent IDs without a known updater warn and skip it.
 
 Existing generated launchers must be refreshed with `coord install` (or
 onboarding) after upgrading coordination. A pull alone does not refresh an
-existing launcher: the post-merge hook regenerates only missing launchers.
+existing launcher: the post-merge hook regenerates only missing launchers. Coord
+refuses an older launcher that could ignore a configured starting model or effort.
 
 After all updates finish, start probes `--version` (five-second timeout plus the
 same cleanup allowance), prints a line per agent, and freezes the results in
@@ -522,8 +524,8 @@ For an issue, the launcher asks coord to check the clone's saved binding and wri
 with exactly two writable directories: this agent's completion drop and its
 private responses. Peer mailboxes, accepted evidence, issue inputs and the rest of
 the runtime stay read-only. Grok starts with `--trust --sandbox <profile>`, plus
-`--model` when one is saved. `--add-dir` is not used, because it grants no write
-access. The permission mode stays the owner's: coord never passes an
+`--model` and `--reasoning-effort` when a model or effort is saved. `--add-dir` is not
+used, because it grants no write access. The permission mode stays the owner's: coord never passes an
 approve-everything option.
 
 `workspace` also lets Grok write the clone, `~/.grok`, `/tmp`, `/var/tmp` and the

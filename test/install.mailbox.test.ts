@@ -129,17 +129,30 @@ describe("completion mailbox wiring", () => {
     }
 
     // Manual mode: no issue, so no grant — and the harness must still start.
-    for (const [index, agent] of ["claude", "codex"].entries()) {
-      const clone = fixture.clones[index]!;
-      const manual = join(fixture.workspaceRoot, `${agent}-manual.args`);
-      execFileSync("/bin/bash", [join(clone, `start-${agent}.sh`)], {
-        cwd: clone,
-        env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: manual },
-        stdio: "ignore"
+    // Each launcher also turns coord's two options into its vendor's own flags.
+    const launchManually = (agent: (typeof agents)[number], capture: string, ...args: string[]) => {
+      const clone = fixture.clones[agents.indexOf(agent)]!;
+      return spawnSync("/bin/bash", [join(clone, `start-${agent}.sh`), ...args], {
+        cwd: clone, encoding: "utf8",
+        env: { ...process.env, HOME: home, PATH: `${bin}:/usr/bin:/bin`, COORD_NODE: join(bin, "node"), COORD_ISSUE: "", CAPTURE: capture }
       });
-      const args = readFileSync(manual, "utf8").trimEnd();
-      expect(args.split("\n")).toEqual(expected[agent as "claude" | "codex"]);
+    };
+    const effort = {
+      claude: ["--effort", "high"],
+      // The quotes are Codex's: without them its TOML parser could read another type.
+      codex: ["-c", 'model_reasoning_effort="high"'],
+      antigravity: ["--effort", "high"]
+    } as const;
+    for (const agent of agents) {
+      const manual = join(fixture.workspaceRoot, `${agent}-manual.args`);
+      const run = launchManually(agent, manual, "--model", "vendor-1[1m]", "--effort", "high");
+      expect(run.status, run.stderr).toBe(0);
+      expect(readFileSync(manual, "utf8").trimEnd().split("\n")).toEqual([...expected[agent], "--model", "vendor-1[1m]", ...effort[agent]]);
     }
+    const refused = join(fixture.workspaceRoot, "refused.args");
+    expect(launchManually("claude", refused, "--permission-mode", "bypassPermissions"))
+      .toMatchObject({ status: 1, stderr: expect.stringContaining("launcher option '--permission-mode'") });
+    expect(existsSync(refused)).toBe(false);
   });
 
   it("starts Grok only with the prepared profile, passing no added directories and no approval mode", () => {
@@ -172,13 +185,25 @@ esac
     mkdirSync(dirname(entry), { recursive: true });
     symlinkSync(join(repoRoot, "scripts"), join(fixture.workspaceRoot, "stub install/scripts"));
     fakeGit(bin, { ...registered, "coord.cliEntry": entry });
-    writeFileSync(entry, 'console.log("profile=coord-issue-17-grok-0123456789\\nmodel=grok-build");\n');
+    const save = (...settings: string[]) =>
+      writeFileSync(entry, `console.log(${JSON.stringify(["profile=coord-issue-17-grok-0123456789", ...settings].join("\n"))});\n`);
+    save("model=grok-build", "effort=high");
     const issue = { COORD_ISSUE: "17", COORD_GROK_RUNTIME: "/runtime" };
-    const argv = ["--trust", "--sandbox", "coord-issue-17-grok-0123456789", "--no-alt-screen", "--model", "grok-build", "runtime=unset"];
+    const argv = ["--trust", "--sandbox", "coord-issue-17-grok-0123456789", "--no-alt-screen", "--model", "grok-build",
+      "--reasoning-effort", "high", "runtime=unset"];
     expect(launch(issue).argv).toEqual(argv);
-    expect(launch(issue, "--model", "grok-build").argv).toEqual(argv);
-    expect(launch(issue, "--model", "another")).toMatchObject({ status: 1, argv: null });
+    expect(launch(issue, "--model", "grok-build", "--effort", "high").argv).toEqual(argv);
+    const mismatch = { status: 1, argv: null, stderr: expect.stringContaining("does not match the saved one") };
+    expect(launch(issue, "--model", "another")).toMatchObject(mismatch);
+    expect(launch(issue, "--effort", "low")).toMatchObject(mismatch);
     expect(launch(issue, "--sandbox", "off")).toMatchObject({ status: 1, argv: null });
+    // Each pair matches the saved effort, so only reading every argument finds the repeat.
+    const repeated = { status: 1, argv: null, stderr: expect.stringContaining("repeated or invalid launcher option '--effort'") };
+    expect(launch(issue, "--effort", "high", "--effort", "high")).toMatchObject(repeated);
+    save("model=grok-build");
+    expect(launch(issue, "--effort", "high")).toMatchObject(mismatch);
+    save("effort=high", "effort=high");
+    expect(launch(issue)).toMatchObject(repeated);
     writeFileSync(entry, "process.exit(2);\n");
     expect(launch(issue)).toMatchObject({ status: 1, argv: null });
     writeFileSync(entry, 'console.log("manual");\n');

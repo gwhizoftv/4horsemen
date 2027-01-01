@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readConfig } from "../src/state.js";
@@ -265,7 +265,13 @@ describe("generated agent launchers", () => {
     // Without a cliEntry the launcher would fall back to whatever Node PATH has.
     ensureBuilt();
     fakeGit(gitBin, { "coord.cliEntry": join(repoRoot, "dist/main.js"), "coord.completesRoot": completesRoot, "coord.workspaceConfig": fixture.configPath });
+    // 2.x lists --model only for `mini`; its bare help mentions the option without declaring it.
     const stub = '#!/usr/bin/env node\n' +
+      'const args = process.argv.slice(2), release = process.env.RELEASE;\n' +
+      'if (args.at(-1) === "--help") {\n' +
+      '  require("node:fs").appendFileSync(process.env.PROBES, args.join(" ") + "\\n");\n' +
+      '  console.log(release === "1.x" ? "Options:\\n  -m, --model  model to use" : args[0] === "mini" ? "FLAGS\\n  --model, -m string  model to use" : "  --auto  Use --model with mini");\n' +
+      '  process.exit(release === "broken" ? 1 : 0);\n}\n' +
       'require("node:fs").writeFileSync(process.env.CAPTURE, JSON.stringify({args:process.argv.slice(2), cwd:process.cwd(), ' +
       'update:process.env.OPENCODE_DISABLE_AUTOUPDATE, permission:process.env.OPENCODE_PERMISSION, ' +
       'git:require("node:child_process").execFileSync("/bin/sh",["-c","command -v git"],{encoding:"utf8"}).trim(), binary:__filename}));\n';
@@ -274,21 +280,33 @@ describe("generated agent launchers", () => {
       writeFileSync(join(bin, "opencode"), stub, { mode: 0o755 });
     }
     const permission = '{"bash":"deny","edit":"deny"}';
-    for (const fromPath of [false, true]) {
-      for (const issue of ["17", ""]) {
-        for (const args of [[], ["--model", model]]) {
-          const capture = join(fixture.workspaceRoot, "opencode-capture.json");
-          const run = spawnSync("/bin/bash", [join(clone, "start-opencode.sh"), ...args], {
-            cwd: fixture.workspaceRoot, encoding: "utf8",
-            env: { ...process.env, HOME: home, PATH: `${fromPath ? pathBin + ":" : ""}${gitBin}:/usr/bin:/bin`, COORD_NODE: process.execPath,
-              COORD_ISSUE: issue, OPENCODE_PERMISSION: permission, CAPTURE: capture }
-          });
-          expect(run.status, run.stderr).toBe(0);
-          expect(run.stdout).toContain("OpenCode agent");
-          expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual({ args, cwd: realpathSync(clone), update: "1", permission,
-            git: `${realpathSync(clone)}/.coord/bin/git`, binary: realpathSync(join(fromPath ? pathBin : installedBin, "opencode")) });
-        }
-      }
+    const bare = "--help\n", both = "--help\nmini --help\n";
+    // [release, issue, supplied arguments, arguments OpenCode receives, help it was asked for]
+    const launches: [string, string, string[], string[], string][] = [
+      ["2.x", "17", [], [], ""],
+      ["2.x", "17", ["--model", model], ["mini", "--model", model], both],
+      ["1.x", "", [], [], ""],
+      ["1.x", "", ["--model", model], ["--model", model], bare],
+      ["2.x", "", ["--standalone", "-m", model], ["mini", "--standalone", "-m", model], both],
+      ["2.x", "", ["mini", "--model", model], ["mini", "--model", model], ""],
+      ["2.x", "", ["--auto", "--", "--model"], ["--auto", "--", "--model"], ""],
+      ["broken", "", ["--model", model], ["--model", model], bare]
+    ];
+    for (const [release, issue, supplied, args, probed] of launches) {
+      const fromPath = release === "1.x";
+      const capture = join(fixture.workspaceRoot, "opencode-capture.json"), probes = join(fixture.workspaceRoot, "opencode-probes");
+      writeFileSync(probes, "");
+      const run = spawnSync("/bin/bash", [join(clone, "start-opencode.sh"), ...supplied], {
+        cwd: fixture.workspaceRoot, encoding: "utf8",
+        env: { ...process.env, HOME: home, PATH: `${fromPath ? pathBin + ":" : ""}${gitBin}:/usr/bin:/bin`, COORD_NODE: process.execPath,
+          COORD_ISSUE: issue, OPENCODE_PERMISSION: permission, CAPTURE: capture, PROBES: probes, RELEASE: release }
+      });
+      expect(run.status, run.stderr).toBe(0);
+      expect(run.stdout).toContain("OpenCode agent");
+      expect(run.stdout.includes("Completion mailbox: ")).toBe(issue !== "");
+      expect(JSON.parse(readFileSync(capture, "utf8"))).toEqual({ args, cwd: realpathSync(clone), update: "1", permission,
+        git: `${realpathSync(clone)}/.coord/bin/git`, binary: realpathSync(join(fromPath ? pathBin : installedBin, "opencode")) });
+      expect(readFileSync(probes, "utf8")).toBe(probed);
     }
     expect(readFileSync(settings, "utf8")).toBe(nativeConfig);
     expect(existsSync(join(clone, "opencode.json"))).toBe(false);
@@ -358,13 +376,14 @@ describe("generated agent launchers", () => {
     { mode: 0o755 });
     for (const issue of ["17", ""]) {
       const capture = join(fixture.workspaceRoot, `muse-${issue || "manual"}.args`);
-      execFileSync("/bin/bash", [join(clone, "start-muse.sh")], {
+      execFileSync("/bin/bash", [join(clone, "start-muse.sh"), ...(issue ? [] : ["--model", "muse-wonder-1.0", "--effort", "ultra"])], {
         cwd: clone,
         env: { ...process.env, HOME: home, PATH: "/usr/bin:/bin", COORD_NODE: join(bin, "node"), COORD_ISSUE: issue, CAPTURE: capture },
         stdio: "pipe"
       });
       expect(readFileSync(capture, "utf8").trimEnd().split("\n")).toEqual([
-        "--approval-mode", "never", "--disable-sandbox", "--trust-workspace"
+        "--approval-mode", "never", "--disable-sandbox", "--trust-workspace",
+        ...(issue ? [] : ["--model", "muse-wonder-1.0", "--reasoning-effort", "ultra"])
       ]);
       expect(readFileSync(`${capture}.env`, "utf8")).toBe(`1\n${clone}/.coord/bin/git\n${issue}\n`);
     }
@@ -426,7 +445,8 @@ if (!process.env.COORD_ISSUE || process.env.COORD_MANUAL === "1") {
   process.exit(0);
 }
 const lines = [
-  "model=" + (process.env.SAVED_MODEL || "gpt-5.4"),
+  ...[["model", process.env.SAVED_MODEL ?? "gpt-5.4"], ["effort", process.env.SAVED_EFFORT ?? "high"]]
+    .flatMap(([key, value]) => value ? [key + "=" + value] : []),
   "clone=" + ${JSON.stringify(realpathSync(clone))},
   "coord_root=" + ${JSON.stringify(realpathSync(fixture.coordRoot))},
   "completes_root=" + ${JSON.stringify(realpathSync(completesRoot))},
@@ -509,7 +529,8 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(readFileSync(join(clone, "start-copilot.sh"), "utf8")).toContain("coord next --issue <n> --protocol");
 
     // Issue mode launch: scoped grants, glob-escaped paths, no --allow-all, stripped repo tokens & outer Copilot session vars.
-    const issueRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4"], {
+    const saved = ["--model", "gpt-5.4", "--reasoning-effort", "high"];
+    const issueRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4", "--effort", "high"], {
       cwd: clone,
       encoding: "utf8",
       env: {
@@ -551,8 +572,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(data.gitWhich).toBe(join(realpathSync(clone), ".coord/bin/git"));
     expect(data.ghWhich).toBe(join(realpathSync(clone), ".coord/bin/gh"));
     expect(data.args).toContain("--no-auto-update");
-    expect(data.args).toContain("--model");
-    expect(data.args).toContain("gpt-5.4");
+    expect(data.args.slice(-4)).toEqual(saved);
     for (const forbidden of ["--allow-all", "--allow-all-tools", "--allow-all-paths", "--allow-all-urls", "--allow-tool=shell"]) {
       expect(data.args).not.toContain(forbidden);
     }
@@ -571,8 +591,9 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(data.args.some((arg) => arg.includes("--deny-tool=write(") && arg.includes("owner-observation.json"))).toBe(true);
 
     // Custom configured launcher path is denied via --deny-tool and exported to copilot-bash.
+    // With no arguments, the saved model and effort still apply.
     const customLauncher = join(realpathSync(clone), "custom-copilot.sh");
-    const customRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4"], {
+    const customRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh")], {
       cwd: clone,
       encoding: "utf8",
       env: { ...baseEnv, COORD_ISSUE: "17", COORD_MANUAL: "", CUSTOM_LAUNCHER: customLauncher }
@@ -580,10 +601,11 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(customRun.status, customRun.stderr).toBe(0);
     const customData = JSON.parse(readFileSync(capture, "utf8")) as typeof data;
     expect(customData.sandboxLauncher).toBe(customLauncher);
+    expect(customData.args.slice(-4)).toEqual(saved);
     expect(customData.args.some((arg) => arg.includes("--deny-tool=write(") && arg.includes("custom-copilot.sh"))).toBe(true);
 
-    // Manual mode: no issue grants, no COPILOT_BASH_PATH.
-    const manualRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4"], {
+    // Manual mode: no issue grants, no COPILOT_BASH_PATH. Nothing is saved, so the supplied settings apply.
+    const manualRun = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4", "--effort", "high"], {
       cwd: clone,
       encoding: "utf8",
       env: { ...baseEnv, COORD_ISSUE: "", COORD_MANUAL: "1" }
@@ -591,23 +613,27 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(manualRun.status, manualRun.stderr).toBe(0);
     const manualData = JSON.parse(readFileSync(capture, "utf8")) as typeof data;
     expect(manualData.bashPath).toBeNull();
-    expect(manualData.args).toEqual(["--no-auto-update", "--model", "gpt-5.4"]);
+    expect(manualData.args).toEqual(["--no-auto-update", ...saved]);
 
-    // Fails closed on mismatched --model or copilot-launch error.
-    expect(
-      spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "wrong-model"], {
+    // An issue launch stops before Copilot starts on a copilot-launch error, or on any setting that
+    // is not exactly what was saved. A supplied value never stands in for a missing saved one.
+    rmSync(capture);
+    for (const [args, env, message] of [
+      [["--model", "gpt-5.4"], { FAIL_COPILOT_LAUNCH: "1" }, "blocked by conflict"],
+      [["--model", "wrong-model"], {}, "does not match the saved one"],
+      [["--effort", "high"], { SAVED_EFFORT: "" }, "does not match the saved one"],
+      [["--model", "gpt-5.4"], { SAVED_MODEL: "" }, "does not match the saved one"],
+      // The model matches, so only reading every argument finds the missing value.
+      [["--model", "gpt-5.4", "--effort"], {}, "invalid launcher option '--effort'"]
+    ] as const) {
+      const refused = spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), ...args], {
         cwd: clone,
         encoding: "utf8",
-        env: { ...baseEnv, COORD_ISSUE: "17", COORD_MANUAL: "" }
-      }).status
-    ).not.toBe(0);
-    expect(
-      spawnSync("/bin/bash", [join(clone, "start-copilot.sh"), "--model", "gpt-5.4"], {
-        cwd: clone,
-        encoding: "utf8",
-        env: { ...baseEnv, COORD_ISSUE: "17", COORD_MANUAL: "", FAIL_COPILOT_LAUNCH: "1" }
-      }).status
-    ).not.toBe(0);
+        env: { ...baseEnv, COORD_ISSUE: "17", COORD_MANUAL: "", ...env }
+      });
+      expect(refused).toMatchObject({ status: 1, stderr: expect.stringContaining(message) });
+      expect(existsSync(capture)).toBe(false);
+    }
 
     // .coord/bin/gh injects workspace token for `gh issue` and passes `gh auth` through untouched.
     const ghClone = realpathSync(clone);
