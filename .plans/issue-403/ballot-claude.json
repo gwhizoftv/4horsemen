@@ -1,0 +1,57 @@
+{
+  "actionId": "f72dcb03-dbe6-45a9-a02d-343d8e89625b",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "95c946189a116b6cf86ecaf448e136535baf39b76054e144187d8d6f662b189d",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c48449e8fcf981ad94487b14e485e3a36077875f",
+      "path": ".plans/issue-403/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "29ef6d56fe4c335e2265ec305479f6cbb3dc15e3",
+      "path": ".plans/issue-403/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7a8e52c0d7362c89008935385ce77ca6fc258219",
+      "path": ".plans/issue-403/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "I choose my own plan because it has the same cursor design as Antigravity's with fewer signature changes, and it is the only one whose file list covers every affected test and document, but the reviews found real safety gaps that the required changes must close; I kept Codex's mid-turn queueing, which issue 415's test requires, and left out a slash-menu pattern because it would block status lines such as '/workspace   main'.",
+  "requiredChanges": [
+    "Copilot Vim: when the clone's .github/copilot/settings.local.json has editorMode \"vim\", send a guarded Escape, i prelude from deliverSplitPrompt only. Recheck before each key that the box is empty, the cursor is inside it and no turn is running. Keep a gap after each prelude key. Reserve the send just before the literal text, so an interruption before typing costs nothing. Disable the Space test in this mode. Keep stripping Escape in resolveNudgeKeys and remind().",
+    "Codex emptiness: drop the rule that a blank unboxed marker holding the cursor is empty enough for typing. Typing and restarts must both have a closed box or the dim placeholder. Update IDLE_PANE and the inline Codex panes to show one of these, and test a draft with blank leading rows and the cursor on its first row: no keys, no reservation.",
+    "Grok dialogs: apply statusDialogRow below Grok's box too, on the initial and the split-send captures. Test this action's pending message above 'Press Enter to confirm' with the cursor still inside the box: no Enter.",
+    "Grok cursor: state that missing cursor evidence means unfocused, so neither text nor Enter is sent. Test a missing cursor line with this action's message pending. Give the Grok fixtures a cursor.",
+    "Grok sidebar: make withoutGrokSidebar require the divider only on the box's own rows, so a full-width custom status row below the sidebar layout does not hide the box. Add one wide-pane case.",
+    "Claude dialogs: do not add the below-box dialog check to ordinary Claude delivery. Keep it where it is today: restarts, the Space test and its retries. A status line such as '❯ main' must still receive its prompt.",
+    "Muse: also require the matching-column top rule directly above the input, including the clipped form measured at 30 columns, so a history row above a divider is not read as the live input.",
+    "pendingPromptInComposer: read only each vendor's bounded input rows, never rows below the input, and use statusDialogRow rather than dialogBelow for Codex. Test an action ID that appears only in the status area.",
+    "Claude restarts: when the prompt has no closed box, refuse the restart if any nonblank row follows the input, even when the dim suggestion shows. Those rows could be a draft."
+  ],
+  "responseSha256": "a77d66ad5994d1847a25f65964ee0d7b5987c2f73629d533c1f3c5d87a5955c1",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5498a236c265758142e750b8ee7405fd26607a61",
+      "path": ".plans/issue-403/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d873588028ec59a8c15586f245c03be95b6c751e",
+      "path": ".plans/issue-403/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "4bf1418452e712aa9cab66c69029717da2e4248b",
+      "path": ".plans/issue-403/review.md"
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "actionId": "1103cfaa-95a6-4be5-b7d2-b1548226bd95",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "antigravity",
+  "inputSetHash": "95c946189a116b6cf86ecaf448e136535baf39b76054e144187d8d6f662b189d",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c48449e8fcf981ad94487b14e485e3a36077875f",
+      "path": ".plans/issue-403/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "29ef6d56fe4c335e2265ec305479f6cbb3dc15e3",
+      "path": ".plans/issue-403/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7a8e52c0d7362c89008935385ce77ca6fc258219",
+      "path": ".plans/issue-403/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The private viewport snapshot keeps terminal metadata separate from pane text and provides the most concrete basis for bounded pending checks and guarded Vim delivery on both Claude and Copilot.",
+  "requiredChanges": [
+    "Require valid live focus evidence for automatic keys and restart where focus matters. Never authorize Grok Enter or refocus Space on missing or malformed metadata, including height mismatch with an exact pending message. Supply cursor facts in affected runner fixtures and test that failure.",
+    "Limit withoutGrokSidebar divider requirements to the frame, preserving full-width status and overlay rows. Test a wide pane with a custom row lacking a divider and a separate confirmation veto.",
+    "Resolve the Claude readiness question explicitly. Select the live frame using cursor position before considering later markers. Preserve ordinary delivery under repo followed by ❯ main, while vetoing real choice or key-instruction overlays and retaining probe and restart safeguards.",
+    "Distinguish a slash menu from a single path and branch such as /workspace   main. Test that the path passes and the existing Muse multi-entry menu still blocks.",
+    "Require the same closed Antigravity box before restart, first review paste and exact paste confirmation. Test that an unsupported unboxed prompt gets no restart or paste.",
+    "When Codex cursor shape is unavailable and Vim cannot be excluded, defer before literal text or a Space probe. Test this independently of the managed non-Vim launcher.",
+    "Resolve the Codex Enter-only queue conflict explicitly against issue 403 goal 3. Fail closed on confirmed active turns for automatic keys, including readinessFor with no Escape. Retain issue 415 coverage of delivery credit across assignments using idle captures for authorized sends and test busy deferral without spending credit.",
+    "Add test/runLoop.recovery.test.ts to the file map and update its inline Codex pane to supply structural proof and bounded pending text. Run it and all other changed fast test files in full with vitest.config.ts.",
+    "Run test/integration.test.ts separately with pnpm exec vitest run --config vitest.e2e.config.ts test/integration.test.ts because the default configuration excludes it.",
+    "Add docs/coord-driver.md and docs/setup-workspace.md to the file map and correct the obsolete Codex Vim and Muse footer rules."
+  ],
+  "responseSha256": "d2ccb7e338149e6d232883e6de7edffd9f8320ab2c66ab299649e5d9260fa5b6",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5498a236c265758142e750b8ee7405fd26607a61",
+      "path": ".plans/issue-403/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d873588028ec59a8c15586f245c03be95b6c751e",
+      "path": ".plans/issue-403/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "4bf1418452e712aa9cab66c69029717da2e4248b",
+      "path": ".plans/issue-403/review.md"
+    }
+  ]
+}

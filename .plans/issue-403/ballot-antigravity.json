@@ -1,0 +1,54 @@
+{
+  "actionId": "113e36cd-d7ea-41e6-bc60-40634cd6abcc",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "95c946189a116b6cf86ecaf448e136535baf39b76054e144187d8d6f662b189d",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c48449e8fcf981ad94487b14e485e3a36077875f",
+      "path": ".plans/issue-403/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "29ef6d56fe4c335e2265ec305479f6cbb3dc15e3",
+      "path": ".plans/issue-403/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "7a8e52c0d7362c89008935385ce77ca6fc258219",
+      "path": ".plans/issue-403/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan has the cleanest cursor architecture (atomic in-band capture preserving all public signatures and -S -40 scrollback) and the most complete file map and verification commands, and incorporating these six targeted safety and scope fixes resolves every concrete defect found across the reviews.",
+  "requiredChanges": [
+    "Support Copilot Vim mode safely: read <agentRoot>/.github/copilot/settings.local.json for editorMode === \"vim\"; disable Space suggestion probing in idleInput when Vim is enabled; keep resolveNudgeKeys and remind() stripping Escape; and inside deliverSplitPrompt only, send a guarded idempotent Escape then i prelude (with NUDGE_AFTER_PRELUDE_MS gaps and splitSendRefusal verifying !copilotTurnChrome, empty closed box, and visible cursor inside the box before each key) while reserving send credit right before typing literal text.",
+    "Require proven emptiness (a closed box or Codex's dim placeholder) for Codex typing as well as restarts; do not treat a bare unboxed › row holding a visible cursor as empty, since a multiline draft starting with a blank line would be typed into and submitted. Update IDLE_PANE and inline Codex test captures to use a closed box or dim placeholder.",
+    "Fix Grok focus, sidebar, and below-box dialogs: treat a null/missing cursor as unfocused for Grok (and add cursor markers to Grok test fixtures), limit withoutGrokSidebar's │ divider requirement to the framed box rows so full-width custom status rows below the sidebar still parse, and apply statusDialogRow below Grok's box (not only selectedEntry) so non-cursor confirmation dialogs fail closed.",
+    "Require Muse's matching-column top rule (plain rule, labelled rule, or narrow clipped rule) directly above ❯ in museComposer so non-composer ❯ lines above a horizontal divider cannot match, and block multi-row slash-command popups (such as test/tmux.test.ts:1316) without blocking ordinary directory paths like /workspace   main.",
+    "Keep statusDialogRow on Claude scoped to restarts, the Space suggestion test, and its retries (never ordinary claudeInput delivery, preserving custom status rows like ❯ main), and require a closed box for Claude final-review restarts whenever any non-empty rows follow ❯ rather than accepting an unboxed dim suggestion.",
+    "Update pendingPromptInComposer (src/tmux.ts:726-738) to inspect only each vendor's bounded composer rows (excluding below-box status rows for antigravity, muse, copilot, grok, claude, and codex) and use statusDialogRow instead of broad dialogBelow so custom footers containing actionId, arrows, or ? never cause false positives or false rejections."
+  ],
+  "responseSha256": "d7c457636d47fdc8c70b9eac4beb27143ccd6fcee1c9a91cfc1761a5c6a61f1a",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "5498a236c265758142e750b8ee7405fd26607a61",
+      "path": ".plans/issue-403/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "d873588028ec59a8c15586f245c03be95b6c751e",
+      "path": ".plans/issue-403/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "4bf1418452e712aa9cab66c69029717da2e4248b",
+      "path": ".plans/issue-403/review.md"
+    }
+  ]
+}
