@@ -24,8 +24,17 @@ holds two values:
   `PrimaryIdentity` (socket path, server process, session ID, creation time and
   name). It is null when the page was registered for a completed run.
 
-The session is captured where the page is registered, not looked up afterwards.
-The desktop therefore watches exactly the session it is showing.
+Both values are captured when the page is registered, before the inner command
+releases its claim:
+
+- The start identity comes from the start state that `runIssue` read at the
+  beginning and already checks again before each link. Live and completed links
+  send the same value.
+- The session is the one that the live page was registered with.
+
+`remote-host` never looks either value up itself. Later reads are only compared
+with them. If the run is wiped or replaced as soon as the claim is released, the
+desktop is still bound to the original run.
 
 - **Older server:** it prints no `coord-run` line. The desktop never starts a
   watch and runs today's loop unchanged.
@@ -62,8 +71,9 @@ releases its claim. The first matching row applies.
   claim until the clones are back on the base branch.
 - **Claims:** only a claim whose issue number matches counts for an issue. Another
   issue's cleanup, or `coord reset-clones`, does not delay this one. Recovery keeps
-  the issue's own claim while it also holds the workspace, and `currentRunner`
-  returns the issue's own claim first.
+  the issue's own claim while it also holds the workspace. Today `currentRunner`
+  returns whichever of those two the directory listing gives first, so the claim
+  records must be put in a fixed order, with the issue's own claim first.
 - **Saved results during a retry:** a live claim outranks a saved cleanup code.
   Recovery can retry a saved code 2, or a review comment that was not posted,
   without clearing the old result.
@@ -149,29 +159,52 @@ No files are deleted.
   complete a run in that state today, so this is only a guard. The report and the
   page do not change.
 
-### 2. `src/tmux.ts`
+### 2. `src/coordinatorRunner.ts`
+
+- In the private `records` helper, sort the file names before reading them:
+  `readdirSync(dir).sort()`. Names start with an issue number or `all`, and digits
+  sort before letters, so an issue's own claim always comes before a workspace-wide
+  one. Say so in a comment.
+- `currentRunner` itself does not change. It still prefers a coordinator, then the
+  first record, which is now always the issue's own claim if there is one.
+- The order belongs in `records` because a command that joins a starting issue
+  waits for as long as `currentRunner` returns the same claim that blocked it. Both
+  come from `records`. If only `currentRunner` preferred the issue's own claim, the
+  two could differ, and that command would retry in a loop without pausing.
+
+### 3. `src/tmux.ts`
 
 - `remoteLink` takes an optional last argument, a callback that receives the
   `PrimaryIdentity` it registers. It is not called for a completed run.
 - Export the existing "no server running" pattern as a constant.
 
-### 3. `src/terminal.ts`
+### 4. `src/terminal.ts`
 
 - Add the optional callback to the `remoteLink` interface. Its result stays a
   string, so existing callers and mocks keep working.
 
-### 4. `src/xtermDaemon.ts`
+### 5. `src/xtermDaemon.ts`
 
 - Import that pattern instead of its own copy. Nothing else changes.
 
-### 5. `src/cli.ts`
+### 6. `src/cli.ts`
 
-- Add a dependency beside `remoteReply` that receives the registered session, and
-  pass it at the two calls that link a live session (manual mode and a running
-  issue).
-- `remote-host`: once the inner command has succeeded and released its claim, print
-  `coord-run`, then `coord-outcome` if the helper finds that the run has ended. If
-  an unfinished run has no captured session, print neither.
+- Add an optional dependency beside `remoteReply` that receives
+  `{ start, primary }`. Call it just before each of the three existing replies,
+  once registration has succeeded:
+
+  | Link | `start` | `primary` |
+  | --- | --- | --- |
+  | Manual mode | null | The registered session |
+  | Running issue | `issueIdentity(issue, start)` from `runIssue` | The registered session |
+  | Completed issue | The same value | null |
+
+  `remoteReply` still receives only the URL, so its callers and tests do not
+  change. If a live link fails and the completed link is used instead, only the
+  completed values are sent.
+- `remote-host`: keep the values it receives. Once the inner command has succeeded
+  and released its claim, print `coord-run` with them, then `coord-outcome` if the
+  helper finds that the run has ended.
 - `remote-watch <request> <run>`: add it next to `remote-host`, before general
   argument parsing. It decodes the request with `remoteRequest`, rejects a
   malformed run word, and resolves the workspace once, as `--product` does. It
@@ -187,7 +220,7 @@ No files are deleted.
   that it closes by itself when the run ends. `remote-watch` stays out of help, as
   `remote-host` does.
 
-### 6. `src/remote.ts`
+### 7. `src/remote.ts`
 
 - Export the `RemoteOutcome` type and `remoteLine(name, value)`, which encodes the
   two new lines. Add a private reader that accepts an outcome only if its code is
@@ -238,7 +271,7 @@ while (!abort.signal.aborted) {
   `-O exit` and folder cleanup. Then print `Closed the connection to <host>.` and
   the outcome text if there is one. The outcome is always the last output.
 
-### 7. `docs/setup-workspace.md`
+### 8. `docs/setup-workspace.md`
 
 In "View agents from another computer":
 
@@ -250,7 +283,7 @@ In "View agents from another computer":
   correct the two sentences that tell the owner to reopen the report.
 - Say that an older server keeps the tunnel open until Ctrl-C.
 
-### 8. Tests
+### 9. Tests
 
 - `test/issueReport.test.ts`
 - `test/cli.test.ts`
@@ -266,24 +299,26 @@ Reused without change:
 
 - `completionLines`, `finalReviewLines`, `completionStatus` and `outstandingHooks`
   supply the closing text and cleanup state.
-- `startIdentity`, `issueIdentity`, `existingIssueRuntime` and `resolveStart` find
-  the run and detect a replacement, including older nested runtimes.
+- `issueIdentity` names the run from the start state that `runIssue` already holds.
+  `startIdentity`, `existingIssueRuntime` and `resolveStart` find the saved run to
+  compare with it, including older nested runtimes.
 - `PrimaryIdentity` and `primaryIdentity` identify the tmux session. The daemon
   already registers each page with this value.
-- `currentRunner` reports live claims. `src/coordinatorRunner.ts` needs no change.
 - `remoteRequest`, the `send` wrapper in `remote-host`, and the startup marker,
   login fallback, reconnect loop and `finally` cleanup in `src/remote.ts`.
 - Test fixtures: the fake `ssh` and `coord` scripts in `test/remoteView.test.ts`,
   `registeredWorkspace` and `fakeLoop` in `test/cli.test.ts`, and `start` and
   `complete` in `test/issueReport.test.ts`.
 
-Compared with the first version, three more source files change, by a few lines
+Compared with the first version, four more source files change, by a few lines
 each. The ballots require the exact registered session, and a callback gets it
 without a second lookup that could fail or find a newer session. Sharing the tmux
-pattern avoids a second copy that could drift.
+pattern avoids a second copy that could drift. Sorting the claim records is one
+call, and the watch then needs no claim lookup of its own. It is the order Node
+already returned when I checked, so current behavior stays the same there.
 
-The coordinator, teardown, page, claims, saved-state format and SSH port forward do
-not change. There are no new files or dependencies, and no second server process
+The coordinator, teardown, page, how claims are taken and released, saved-state
+format and SSH port forward do not change. There are no new files or dependencies, and no second server process
 beyond the watch itself.
 
 ## Tests
@@ -307,19 +342,27 @@ stubbed process runner for the tmux listing. No Git repositories, SSH or tmux. T
 fixtures already poll every 100 ms.
 
 1. Extend "answers remote-host with one private line…". The mocked `remoteLink`
-   reports a session. Expect `coord-run` with that session for manual, new and live
-   runs, and also `coord-outcome` for the completed run.
+   reports a session. Expect `coord-run` with that session and the run's start
+   identity for manual, new and live runs, and also `coord-outcome` for the
+   completed run. Add one more completed launch whose output callback, on receiving
+   the link line, replaces the saved run with a new start identity and a different
+   pull request. Expect `coord-run` to keep the original identity, and
+   `coord-outcome` to give code 4 without the new link.
 2. New: the watch waits for proof. A single watch is driven by its own empty
    lines, one change per poll:
    - paused, with a live coordinator claim
    - claim released, and the tmux listing fails with a permission error
-   - completed with a failed hook, teardown null and a live recovery claim
-   - cleanup code 2 saved while that claim is still live
-   - a refused reset saved with code 1, the claim released, and an unrelated
-     workspace-wide claim taken
+   - completed with a failed hook, teardown null, and both recovery claims live:
+     the issue's own and the workspace-wide one
+   - cleanup code 2 saved while both claims are still live
+   - a refused reset saved with code 1, and only the issue's claim released
 
    Only the last may produce an outcome, with code 3, the hook, the refusal and
-   the pull request link. The listing must use the registered socket.
+   the pull request link. The remaining workspace-wide claim must not delay it. The
+   claim directory is listed in reverse for this case, so the workspace claim comes
+   first. Without the sort, the watch then reports too early. This
+   uses the file's existing way of spying on `node:fs`. The tmux listing must use
+   the registered socket.
 3. New: the remaining endings, on one shared runtime, one short watch each:
    - the last session closed and tmux reports no server
    - the same name reopened as a different session, with a live coordinator
@@ -380,8 +423,12 @@ OpenSSH 10.5 and the installed tmux. I ran no product tests.
 - The tmux listing shows a new ID and creation time after a session is reopened
   under the same name. tmux reports "no server running" after the last session
   closes, and "Permission denied" for an unreadable socket.
-- With an issue claim and a workspace claim both live, `currentRunner` returned the
-  issue's own claim in all 12 tries.
+- Claim files are not stored in name order. Node returned them sorted on this Mac,
+  which put the issue's claim first, but its documentation does not promise that.
+  The earlier version of this plan wrongly relied on it.
+- With both claims live and the workspace claim listed first, `currentRunner`
+  returned the workspace claim. That claim was also the one that blocked a second
+  start, which is why the lookup and the blocking claim must share one order.
 
 ## Alternatives Rejected
 
@@ -397,6 +444,11 @@ OpenSSH 10.5 and the installed tmux. I ran no product tests.
   so a replaced run could be reported as the original.
 - **Look up the tmux session after sending the link.** It avoids the callback, but
   the lookup can fail or find a newer session.
+- **Prefer the issue's own claim only inside `currentRunner`.** It fixes the watch,
+  but it can make a joining command retry without pausing, as explained in the file
+  list.
+- **Read the start identity after the link is sent.** The claim has been released by
+  then, so a wipe or a new run could take its place first.
 - **Use a separate exit code for every ending.** The issue needs completed runs
   told apart from abandoned runs and failed cleanup. The closing text names the
   exact ending.
@@ -433,7 +485,7 @@ OpenSSH 10.5 and the installed tmux. I ran no product tests.
 
 Add a read-only `remote-watch` command on the server and have the existing desktop
 loop follow it. The watch is bound to the exact run and tmux session, waits for the
-issue's own cleanup, and still ends when that cleanup has stopped partway. Six
+issue's own cleanup, and still ends when that cleanup has stopped partway. Seven
 source files, one document and three existing test files change. Older servers and
 older desktops keep working as they do today.
 
@@ -459,7 +511,7 @@ Reviews accounted for:
 | [ballot:copilot#7] | Incorporated. CLI tests 2 and 3 cover stalled, wiped, replaced, reopened, no-server and probe-error cases. Remote test 1 covers a temporary watch failure |
 | [ballot:antigravity#1] | Incorporated. `primary` in the run word, for issues and manual mode |
 | [ballot:antigravity#2] | Incorporated. Exact, bounded listing on the registered socket. The two-poll rule is gone |
-| [ballot:antigravity#3] | Incorporated. Only the issue's own claim counts, even with a saved code. Manual mode waits for workspace-wide claims. `currentRunner` already returns the own claim first, so its module does not change |
+| [ballot:antigravity#3] | Incorporated. Only the issue's own claim counts, even with a saved code. Manual mode waits for workspace-wide claims. The issue's own claim now always comes first, see verification-1:antigravity#1. CLI test 2 |
 | [ballot:antigravity#4] | Incorporated. Code 3 for failed publication, and `publicationLines` for every status. Report test |
 | [ballot:antigravity#5] | Incorporated. The watch starts after the forward, a healthy check or a reconnect. `ProxyCommand=false` also covers a connection lost after the check. `finally` stops and awaits the watch, and empty lines are collapsed |
 | [ballot:antigravity#6] | Incorporated. One notice, then retries every 3 seconds. Remote test 1 |
@@ -467,16 +519,26 @@ Reviews accounted for:
 | [ballot:antigravity#8] | Incorporated. CLI tests 2 and 3, remote test 1. The saved code 2 case also covers a comment retry, because both depend only on the live claim |
 | [ballot:claude#1] | Incorporated. Run word and "reopened" rows. CLI test 3 covers a reopened issue and a reopened manual session |
 | [ballot:claude#2] | Incorporated. "Checking the tmux session", CLI tests 2 and 3 |
-| [ballot:claude#3] | Incorporated, narrowed to the issue's own claim as antigravity#3 requires. CLI test 2 |
+| [ballot:claude#3] | Incorporated, narrowed to the issue's own claim as antigravity#3 requires, whatever order the claims are listed in. CLI test 2 |
 | [ballot:claude#4] | Incorporated. "Why unfinished cleanup is an end" |
 | [ballot:claude#5] | Incorporated. Watch mode in the desktop file, which also drops `BatchMode=yes`. Remote test 1 |
 | [ballot:claude#6] | Incorporated. One notice and continued retries |
 | [ballot:claude#7] | Incorporated. "The finished page" and the loop sketch. Remote test 1 |
-| [ballot:codex#1] | Incorporated. The claim is read before the state, and a second full check confirms an end. Null teardown is tested with a live owner in CLI test 2 and without one in CLI test 3 |
-| [ballot:codex#2] | Incorporated. The replaced and removed texts use only the original run's number, never the new run's state or link. CLI test 3 |
+| [ballot:codex#1] | Incorporated. The issue's own claim always comes first and is read before the state, and a second full check confirms an end. Null teardown is tested with a live owner in CLI test 2 and without one in CLI test 3 |
+| [ballot:codex#2] | Incorporated. The original start identity is captured before the claim is released. The replaced and removed texts use only the original run's number, never the new run's state or link. CLI tests 1 and 3 |
 | [ballot:codex#3] | Incorporated. Socket and session are captured at registration. The reopened row ranks above a live claim, and the second check repeats claims and state after the probe. CLI test 3 |
 | [ballot:codex#4] | Incorporated. 0 only for clean completion or manual detach, 4 for runs that did not complete. Text, documentation and tests change together |
 | [ballot:codex#5] | Incorporated. One watch at a time, a 20 second silence limit, `ProxyCommand=false`, stop and wait in `finally`, and a new watch straight after reconnecting. One lasting process replaces repeated shell and Node starts |
+
+### Changes required by the first verification
+
+Copilot and claude approved the previous version, `3100a4de035d26266d84e19878de34de8ec26d3a`.
+
+| Change | Disposition |
+| --- | --- |
+| [verification-1:antigravity#1] | Incorporated, in `records` instead of `currentRunner`. The module is in the file map, and `currentRunner` returns the issue's own claim whatever order the directory gives. The suggested expression alone would let the lookup differ from the claim that blocked a joining command (`src/cli.ts:1748`), which would then retry without its 150 ms pause. CLI test 2 lists the workspace claim first |
+| [verification-1:codex#1] | Incorporated by the same change. The issue's claim is ordered first before a record is chosen. The coordinator preference, existing callers and the manual lookup are kept. CLI test 2 holds both claims live with the workspace entry first and code 2 saved, then releases only the issue's claim with a new result |
+| [verification-1:codex#2] | Incorporated. `runIssue` sends its own `issueIdentity(issue, start)` with both live and completed links, before the claim is released. `remote-host` only keeps and compares it. CLI test 1 replaces the run right after the link is sent, and expects the original identity and no new pull request link |
 
 ### Review findings about this plan
 
