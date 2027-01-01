@@ -1,0 +1,56 @@
+{
+  "actionId": "050e865c-f22e-4463-bea6-f47f82c63c67",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "7ecdf976d77d30836d7c23d0b976df999c1d41f65a51f91ed600d7a838d7b594",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "39b5f82168f1788b896723d61c8f5c442f06a26a",
+      "path": ".plans/issue-394/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8725f0f40fd6865e9c58ed6665a2076c3f28b47f",
+      "path": ".plans/issue-394/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8c9416295ae5b609071f88337a14036c3fc8c1ee",
+      "path": ".plans/issue-394/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan has the cleanest scope and already fixes flat-workspace exact numeric session matching, post-claim clone overlap checks, read-only abandon reporting, and real-tmux lifecycle tests, needing only bounded refinements to crash detection, leftover claim rechecks, non-interactive overlap refusal, read-only status, accurate branch reporting, quit-key handling, and idle daemon timing.",
+  "requiredChanges": [
+    "Refuse starting a new issue when a leftover or crashed session uses overlapping clones and the owner declines or has no interactive terminal, printing the exact runnable detach command (using --config <path> --coord-runtime <root> when --coord-runtime is specified); allow disjoint clone rosters to proceed.",
+    "Expand crash detection beyond stoppedConsole exitCode === null to also detect dead coordinator claim files in coordinators/ (read-only before publishClaim sweeps them, covering foreground and pre-log crashes) and logged abnormal non-zero exits outside {0, 130, 143}, and cover same-issue crash recovery without blocking non-interactive coord <N> from resuming N.",
+    "When closing a leftover or crashed session after an interactive prompt, take claimRunner(root, issue, 'detach') without stopping a live owner, recheck run and session identity under the claim, and skip or refuse if another coordinator became live while the prompt was open; reserve stopping a live coordinator for explicit detach and abandon.",
+    "Keep coord status strictly read-only: report crashed or hand-merged runs and print exact runnable cleanup/resume commands without invoking confirm/choose or mutating state, sessions, or launching runs.",
+    "In reportClones, read each clone's actual HEAD branch (git rev-parse --abbrev-ref HEAD) and blockingDirtyPaths directly instead of makeAgentClonesBaseReady({ dryRun: true }) (whose branch field is always issue-N/<agent>), so clones on unrelated branches report their true branch and reset-clones is suggested only for clones on issue-N/<agent>.",
+    "Scope merged-by-hand checks to the target paused/waiting run and leftover paused runs with open sessions rather than calling gh twice per historical issue directory on unrelated commands, and also detect direct merges into origin/<baseBranch> via git ancestry of non-baseline accepted product commits (and recorded cursors.publication.url PR state) in addition to GitHub issue/branch-PR checks.",
+    "In src/interactive.ts quit mode, act only on y/Y (close agents), n/N/Enter (default: stop coordinator only), and Esc (cancel); ignore mistyped keys and redraw the prompt instead of stopping on any other key.",
+    "In src/xtermDaemon.ts, include live workspace runners (observeLiveRunners) in idle detection, avoid resetting the idle exit wait on close/finish control requests so an idle server does not linger for 60s after abandon/complete (use a short ~5-10s reload/startup grace), call server.closeIdleConnections?.() in stop(), and verify finished reports remain readable when reopened after daemon exit."
+  ],
+  "responseSha256": "9df624397db57774cd88840ca4d063993040f1a1ce82b4b22d99d8c7e7c5f01c",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "718ad54cd9d597c327c0592ce35665853657cbd5",
+      "path": ".plans/issue-394/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7ae577d3a8295fe51fa52d1f3b1be985115c3efc",
+      "path": ".plans/issue-394/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2e021d98d662d22f0fa428361b7d7daf5683c914",
+      "path": ".plans/issue-394/review.md"
+    }
+  ]
+}

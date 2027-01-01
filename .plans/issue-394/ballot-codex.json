@@ -1,0 +1,55 @@
+{
+  "actionId": "e74a6f10-8752-416f-ac18-29c732e8b0ce",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "7ecdf976d77d30836d7c23d0b976df999c1d41f65a51f91ed600d7a838d7b594",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "39b5f82168f1788b896723d61c8f5c442f06a26a",
+      "path": ".plans/issue-394/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8725f0f40fd6865e9c58ed6665a2076c3f28b47f",
+      "path": ".plans/issue-394/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8c9416295ae5b609071f88337a14036c3fc8c1ee",
+      "path": ".plans/issue-394/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude’s plan addresses numeric tmux collisions, preserves the existing claim and join lifecycle, and exercises hosted teardown with real tmux while keeping clone inspection read-only.",
+  "requiredChanges": [
+    "Refuse a new start before touching clones when a leftover session still occupies overlapping clones after decline, missing TTY or failed close. Compare canonical paths and allow disjoint rosters. Correct the leave/null tests and print runnable shell-quoted detach and resume commands with both --config and --coord-runtime where required.",
+    "Separate leftover close from explicit detach. After consent take the target detach claim without stopping a live owner, revalidate run and session identity and skip changed targets. Test a coordinator acquiring ownership during the prompt. Revalidate paused state and run identity before acting on a merge offer too.",
+    "Inspect dead runner claims before claim sweeping and recognize missing exit trailers and logged failures outside 0, 130 and 143. Cover crashes without a console log and abnormal hosted exits, including same-target discovery. Preserve direct resume without recursive recovery or blocking the requested resume.",
+    "Keep status read-only. Report crashes and merge evidence with exact recovery commands on stderr, reserving interactive cleanup for appropriate owner actions. Never end paused, held or waiting runs without explicit consent.",
+    "Detect direct merges of accepted non-baseline work into the current remote base even with an open issue and no matching PR. Use fresh evidence, scope network checks to relevant paused or waiting runs and test an open issue with stale local refs.",
+    "Report the actual current clone branch or detached HEAD using read-only inspection. The dry-run result's branch field names the expected issue branch. Avoid reset advice for unrelated branches and cover a clone now on another issue.",
+    "Use the existing daemon timer with a short startup/reconnect grace, protecting live runners without pages, manual sessions, active feeds, valid launches and in-flight registration. Recheck activity before stopping and verify that reopening after idle exit serves the durable finished report."
+  ],
+  "responseSha256": "3188a30f424e6fd484bba2b158aedb034b97e1ae9c0568847c281ef544991ee3",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "718ad54cd9d597c327c0592ce35665853657cbd5",
+      "path": ".plans/issue-394/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7ae577d3a8295fe51fa52d1f3b1be985115c3efc",
+      "path": ".plans/issue-394/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2e021d98d662d22f0fa428361b7d7daf5683c914",
+      "path": ".plans/issue-394/review.md"
+    }
+  ]
+}

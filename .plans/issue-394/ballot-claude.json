@@ -1,0 +1,57 @@
+{
+  "actionId": "a880e735-0198-4cba-a824-4e7b7b926e9a",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "7ecdf976d77d30836d7c23d0b976df999c1d41f65a51f91ed600d7a838d7b594",
+  "issue": 394,
+  "issueSessionId": "issue-394:50e2dadef28b9c6e8735f94f9516d3d129d0b178",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "39b5f82168f1788b896723d61c8f5c442f06a26a",
+      "path": ".plans/issue-394/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "8725f0f40fd6865e9c58ed6665a2076c3f28b47f",
+      "path": ".plans/issue-394/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8c9416295ae5b609071f88337a14036c3fc8c1ee",
+      "path": ".plans/issue-394/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "The claude plan needs only local corrections: it alone matches tmux sessions exactly across workspaces, checks clone overlap without changing the claim protocol, tests hosted quit, crash and abandon against real tmux, and keeps clone handling read-only and idle exit to one timer, while the required changes cover the valid review findings on refusal, prompt races, crash detection and merge detection.",
+  "requiredChanges": [
+    "Starting beside leftovers (src/cli.ts item 6): if another issue's leftover agents use any clone the new or resumed run needs, and the owner declines or there is no terminal, refuse before changing any clone and print the exact cleanup command. Starts with disjoint clones may continue. Update test 3: leave and null must refuse and launch nothing.",
+    "Closing a leftover must never stop a live coordinator. After the answer, take the target issue's detach claim without calling stopRunner, then recheck under that claim that no owner is live and that the saved run identity is unchanged. Skip and report a changed target. Also recheck run identity before ending a run merged by hand. Only explicit detach and abandon may stop a live coordinator. Test by acquiring a coordinator claim inside the injected choose callback.",
+    "Widen crash detection. A leftover counts as crashed when a dead coordinator claim exists for that issue, read before any new claim sweeps it, or when stoppedConsole reports stopped with exitCode null or any code other than 0, 130 or 143. A missing log with no dead claim is not a crash, because coord start leaves that state deliberately. Test a logged exit 2 and a dead claim without a log.",
+    "Same-issue recovery: attach and plain resume for issue N must report N's own crashed coordinator and how to resume or close it. Commands that will resume N (coord N, run, resume --run) must still resume it, including without a terminal.",
+    "reportClones must read each clone's actual HEAD and show that branch or a detached HEAD, because CloneBaseReadyResult.branch holds the expected issue branch instead. Suggest reset-clones only for clones still on this run's issue branch. Keep it read-only.",
+    "Limit the merged-by-hand GitHub check to runs that are paused, held or waiting on an owner question, not every stopped run, so unrelated commands do not make calls for each old issue directory.",
+    "Also detect work merged straight into the base branch without a pull request. Compare this run's accepted non-baseline product commits with the current remote base, for example with a read-only gh compare call. Do not rely on possibly stale local refs. Failures still return no offer.",
+    "Quit prompt: only y closes agents, and only n or Enter keeps them. Esc cancels. Any other ordinary key, including a second q, leaves the prompt open and redraws it. Ctrl-C, Ctrl-D, EOF and signals still stop at once. Cover one mistyped key in the interactive test.",
+    "Browser server idle check: besides registered pages, treat any live runner in the workspace as activity, using the non-blocking inspection already used by observeRunner. Keep the single timer, with no extra idle-check operation."
+  ],
+  "responseSha256": "b93f2c8e606f0273177f82fd249767a5567ac68c034e65ee567d42d8974c4713",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "718ad54cd9d597c327c0592ce35665853657cbd5",
+      "path": ".plans/issue-394/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "7ae577d3a8295fe51fa52d1f3b1be985115c3efc",
+      "path": ".plans/issue-394/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "2e021d98d662d22f0fa428361b7d7daf5683c914",
+      "path": ".plans/issue-394/review.md"
+    }
+  ]
+}
