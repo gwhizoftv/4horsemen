@@ -8,11 +8,13 @@ import {
   detachAllOwnerUiSync, detachIssue, type DetachIssueOptions, type DetachIssueResult
 } from "./detachIssue.js";
 import {
-  agentLinkName, agentLinks, closeDarwinTerminalWindows, ownerTerminalTitlesToClose, TmuxController, tmuxSessionExists
+  agentLinkName, agentLinks, closeDarwinTerminalWindows, ownerTerminalTitlesToClose, TmuxController, tmuxSessionExists,
+  type PrimaryIdentity
 } from "./tmux.js";
 
 export {
-  harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, WAKE_UP_TEXT, resolveAgentLauncher
+  harnessPromptReadiness, paneActivityDigest, paneHasBusyIndicator, renderNudgeText, WAKE_UP_TEXT, resolveAgentLauncher,
+  probePrimary
 } from "./tmux.js";
 
 export type SessionKey = number | "manual";
@@ -114,7 +116,8 @@ export interface TerminalAdapter {
   hostConsole?(issue: number, argv: string[], env: NodeJS.ProcessEnv, cwd: string): Promise<string>;
   followConsole?(issue: number, pane: string, isCurrent?: () => boolean): Promise<void>;
   consoleExit?(issue: number): Promise<{ code: number; output: string } | null>;
-  remoteLink?(key: SessionKey, agents: readonly AgentConfig[], completed?: boolean): Promise<string>;
+  remoteLink?(key: SessionKey, agents: readonly AgentConfig[], completed?: boolean,
+    registered?: (primary: PrimaryIdentity) => void): Promise<string>;
   stopAgents?(issue: number, agents: string[], finish?: OwnerTerminalCloser | null): Promise<string | void>;
   beginManualCapture?(): void;
   closeCapture?(): Promise<void>;

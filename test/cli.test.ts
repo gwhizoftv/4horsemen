@@ -14,7 +14,8 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
-import { remoteRequest } from "../src/remote.js";
+import { remoteRequest, type RemoteOutcome, type RemoteRun } from "../src/remote.js";
+import { issueIdentity } from "../src/xtermOwnerUi.js";
 import { agentRuntimePaths, coordinatorLog, defaultCompletesRoot, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import { issueCommand } from "../src/issueReport.js";
@@ -4331,16 +4332,24 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(calls).toEqual(["diagnose", "tick"]); // start-only still diagnoses before its first tick
   });
 
-  it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
+  const primary = { socket: "/tmp/coord-test/ssh-tmux", session: "coord-1", id: "$2", created: "100", server: "123" };
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const decode = (line: string, name: string) => {
+    expect(line).toMatch(new RegExp("^coord-" + name + ": [\\w-]+\\n$"));
+    return JSON.parse(Buffer.from(line.split(" ")[1], "base64url").toString());
+  };
+
+  it("binds remote-host to the registered manual, new, live or completed run even across replacement", async () => {
     const product = registeredWorkspace({ agents: ["claude", "codex"] });
     generatedFiles(product.clones[1]!, "codex");
     const paths = issueRuntimePaths(product.coordRoot, 1);
-    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
+    const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup,
+      null, null, "xterm", undefined, async () => link);
     const open = vi.spyOn(terminal, "openOwnerAgentClients");
     vi.spyOn(terminal, "preflight").mockResolvedValue();
     vi.spyOn(terminal, "ensureSession").mockResolvedValue();
-    vi.spyOn(terminal, "remoteLink").mockResolvedValue(link);
+    vi.spyOn(terminal, "primaryIdentity").mockResolvedValue(primary);
     let child: ReturnType<typeof claimRunner> | undefined;
     let disconnected = false;
     const listeners = process.listenerCount("SIGHUP");
@@ -4355,25 +4364,41 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
       return "%32";
     });
-    const launch = async (key: string, agents?: string) => {
+    const launch = async (key: string, agents?: string, replace = false) => {
       const output: string[] = [], diagnostics: string[] = [];
-      const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
-      const argv = ["remote-host", word, ...(agents === undefined ? [] : [Buffer.from(JSON.stringify(agents)).toString("base64url")])];
+      const word = encode({ key, product: product.productRoot });
+      const argv = ["remote-host", word, ...(agents === undefined ? [] : [encode(agents)])];
+      const original = replace ? readStartState(paths) : undefined;
+      const other = "https://github.com/example/project/pull/100";
       const result = await runCli(argv, {
         terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
         makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
         io: { stdout: s => {
-          if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
           output.push(s);
+          if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
+          if (original && s.startsWith("coord-link:")) {
+            writeFileSync(paths.start, JSON.stringify({ ...original, createdAt: "2020-01-01T00:00:00.000Z" }));
+            mutateCursorsState(paths, state => ({ ...state, publication: { ...state.publication, url: other } }));
+          }
         }, stderr: s => diagnostics.push(s) }
       });
       expect(result, diagnostics.join("")).toBe(0);
       expect(process.listenerCount("SIGHUP")).toBe(listeners);
-      expect(output).toEqual(disconnected ? [] : ["coord-link: " + link + "\n"]);
+      expect(output[0]).toBe("coord-link: " + link + "\n");
+      const completed = key !== "manual" && readCursorsState(paths).completed;
+      expect(decode(output[1], "run")).toEqual({
+        start: key === "manual" ? null : issueIdentity(1, original ?? readStartState(paths)),
+        primary: completed ? null : primary
+      });
+      expect(output).toHaveLength(completed ? 3 : 2);
+      if (completed) {
+        const outcome = decode(output[2], "outcome");
+        expect(outcome.code).toBe(replace ? 4 : 0);
+        expect(outcome.text).not.toContain(other);
+      }
       expect(diagnostics.join("")).not.toMatch(/Could not open owner views|\/launch\//);
     };
     try {
-      await launch("manual");
       await launch("manual");
       expect(host).not.toHaveBeenCalled();
       await launch("1", "codex");
@@ -4385,9 +4410,121 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child!.release();
       mutateCursorsState(paths, s => ({ ...s, completed: true }));
       await launch("1");
+      await launch("1", undefined, true);
       expect(host).toHaveBeenCalledTimes(1);
       expect(open).not.toHaveBeenCalled();
     } finally { child?.release(); vi.unstubAllEnvs(); }
+  });
+
+  const watchFixture = async () => {
+    const product = registeredWorkspace();
+    product.save({ ...product.config, pollIntervalMs: 100 });
+    expect(await runCli(["start", "1", "--product", product.productRoot], {
+      processRunner: successfulStartGit, makeRunLoop: fakeLoop, io: { stdout: () => undefined }
+    })).toBe(0);
+    const paths = issueRuntimePaths(product.coordRoot, 1);
+    const start = issueIdentity(1, readStartState(paths));
+    const listing = vi.fn<ProcessRunner>().mockResolvedValue({ exitCode: 1, stdout: "", stderr: "no server running" });
+    const watch = async (onWait?: () => void, manual = false) => {
+      const request = encode({ key: manual ? "manual" : "1", product: product.productRoot });
+      const run: RemoteRun = { start: manual ? null : start, primary };
+      let result: RemoteOutcome | undefined;
+      const errors: string[] = [];
+      const code = await runCli(["remote-watch", request, encode(run)], {
+        processRunner: listing,
+        io: { stderr: line => errors.push(line), stdout: line => {
+          if (line === "\n") {
+            if (!onWait) throw new Error("Unexpected extra poll");
+            onWait();
+          } else result = decode(line, "outcome");
+        } }
+      });
+      expect(code, errors.join("")).toBe(0);
+      return result;
+    };
+    return { paths, product, listing, watch };
+  };
+
+  it("waits through failed probes and recovery even with the workspace claim listed first", async () => {
+    const { paths, product, listing, watch } = await watchFixture();
+    const root = paths.coordRoot;
+    const url = "https://github.com/example/project/pull/9";
+    mutateCursorsState(paths, state => ({ ...state, paused: true, manualPaused: true }));
+    let owner = claimRunner(root, 1, "coordinator");
+    let workspace: ReturnType<typeof runners.claimWorkspace> | undefined;
+    const readdir = fs.readdirSync;
+    const spy = vi.spyOn(fs, "readdirSync").mockImplementation((dir, options) => {
+      const files = readdir(dir, options);
+      return dir === join(root, "coordinators") ? files.sort().reverse() : files;
+    });
+    syncBuiltinESMExports();
+    listing.mockResolvedValueOnce({ exitCode: 0, stdout: "$2:100:123:coord-1\n", stderr: "" })
+      .mockResolvedValueOnce({ exitCode: 1, stdout: "", stderr: "Permission denied" });
+    let step = 0;
+    try {
+      const outcome = await watch(() => {
+        switch (++step) {
+          case 1: owner.release(); break;
+          case 2:
+            owner = claimRunner(root, 1, "start");
+            workspace = runners.claimWorkspace({ ...product, runtimeRoot: root }, null, "start", { held: owner.tokens });
+            mutateCursorsState(paths, state => ({ ...state, paused: false, manualPaused: false, completed: true,
+              publication: { ...state.publication, url }, teardown: { exitCode: null },
+              postComplete: [{ name: "grade", status: "failed", exitCode: 1, error: null, logPath: null, pid: null }] }));
+            break;
+          case 3: mutateCursorsState(paths, state => ({ ...state, teardown: { exitCode: 2 } })); break;
+          case 4:
+            mutateCursorsState(paths, state => ({ ...state, teardown: {
+              exitCode: 1, refused: [{ agent: "claude", reason: "dirty" }]
+            } }));
+            owner.release();
+            break;
+          default: throw new Error("An unrelated workspace claim blocked completion");
+        }
+      });
+      expect(step).toBe(4);
+      expect(outcome).toMatchObject({ code: 3, text: expect.stringContaining(url) });
+      expect(outcome?.text).toContain("hook 'grade' failed");
+      expect(outcome?.text).toContain("Clone reset refused for claude: dirty");
+      expect(listing.mock.calls[0][0].slice(0, 5)).toEqual(["tmux", "-u", "-S", primary.socket, "list-sessions"]);
+      expect(listing.mock.calls[0][2]).toEqual({ timeoutMs: 2500 });
+    } finally {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+      owner.release();
+      workspace?.release();
+    }
+  });
+
+  it("confirms detach, stalled cleanup, abandonment, replacement and wipe against the original run", async () => {
+    const { paths, listing, watch } = await watchFixture();
+    const root = paths.coordRoot;
+    const reopened = { exitCode: 0, stdout: "$3:110:123:coord-1\n", stderr: "" };
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached") });
+    const owner = claimRunner(root, 1, "coordinator");
+    try {
+      listing.mockResolvedValue(reopened);
+      expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Detached") });
+      listing.mockResolvedValue({ exitCode: 0, stdout: "$4:110:123:coord-10\n", stderr: "" });
+      expect(await watch(() => { throw Object.assign(new Error("closed"), { code: "EPIPE" }); })).toBeUndefined();
+    } finally { owner.release(); }
+    mutateCursorsState(paths, state => ({ ...state, completed: true, teardown: { exitCode: null } }));
+    expect(await watch()).toMatchObject({ code: 3, text: expect.stringContaining("cleanup did not finish") });
+    mutateCursorsState(paths, state => ({ ...state, completed: false, abandoned: true }));
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("Abandoned") });
+    writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), createdAt: "2020-01-01T00:00:00.000Z" }));
+    expect(await watch()).toMatchObject({ code: 4, text: expect.stringContaining("replaced") });
+    const wipe = claimRunner(root, 1, "wipe");
+    rmSync(paths.issueRoot, { recursive: true });
+    const releaseWipe = vi.fn(wipe.release);
+    expect(await watch(releaseWipe)).toMatchObject({ code: 4, text: expect.stringContaining("removed") });
+    expect(releaseWipe).toHaveBeenCalledOnce();
+    const detach = claimRunner(root, null, "detach");
+    const releaseManual = vi.fn(detach.release);
+    expect(await watch(releaseManual, true)).toMatchObject({ code: 0, text: expect.stringContaining("Manual mode detached") });
+    expect(releaseManual).toHaveBeenCalledOnce();
+    listing.mockResolvedValue(reopened);
+    expect(await watch(undefined, true)).toMatchObject({ code: 0 });
   });
 
   it("resolves saved remotes without desktop HOME stripping and rejects missing or invalid short forms before SSH", async () => {

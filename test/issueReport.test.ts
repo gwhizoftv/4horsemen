@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fixture, seedGuardReuse } from "./support/runLoopFixture.js";
 import { computeInputSetHash } from "../src/evidence.js";
-import { completionStatus, renderIssueReport, roundHeading } from "../src/issueReport.js";
+import { completionStatus, renderIssueReport, roundHeading, runOutcome } from "../src/issueReport.js";
 import { applyLifecycleObservation, initialAgentLifecycle } from "../src/agentLifecycle.js";
 import type { CursorsState, StartState } from "../src/state.js";
 import { cursorsStateSchema, initialCursors } from "../src/state.js";
@@ -135,6 +135,28 @@ const complete = (overrides: Partial<CursorsState["publication"]> = {}): Cursors
   }) as CursorsState;
 
 describe("issue report", () => {
+  it("keeps the PR and distinguishes remote completion, cleanup problems and early endings", () => {
+    const config = start("owner-only");
+    const state = complete();
+    const url = state.publication.url!;
+    const outcome = (changes: Partial<CursorsState> = {}) => runOutcome(config, { ...state, ...changes });
+    expect(outcome()).toEqual({ code: 0, text: expect.stringContaining(url) });
+    expect(runOutcome(config, complete({ status: "failed", error: "merge failed" }))).toMatchObject({ code: 3 });
+    state.postComplete = [{ name: "grade", status: "failed", exitCode: 1, pid: null, error: null, logPath: null }];
+    const refused = outcome({ teardown: { exitCode: 1, refused: [{ agent: "cursor", reason: "dirty" }] } });
+    expect(refused.code).toBe(3);
+    expect(refused.text).toContain("hook 'grade' failed");
+    expect(refused.text).toContain("Clone reset refused for cursor: dirty");
+    const stalled = outcome({ teardown: { exitCode: null } });
+    expect(stalled).toMatchObject({ code: 3, text: expect.stringContaining("cleanup did not finish. Run coord 1") });
+    expect(stalled.text).toContain(url);
+    for (const abandoned of [true, false]) {
+      const result = outcome({ completed: false, abandoned });
+      expect(result).toEqual({ code: 4, text: expect.stringContaining(url) });
+      expect(result.text).toContain(abandoned ? "Abandoned" : "Detached");
+    }
+  });
+
   it("shows only the current action's scrollback wait and qualifies a paused observation", () => {
     const config = start("owner-only");
     const cursors = initialCursors(config);

@@ -55,7 +55,7 @@ import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, r
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
 import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
-import { remote, remoteRequest, remoteUsage } from "./remote.js";
+import { remote, remoteLine, remoteRequest, remoteRun, remoteUsage, type RemoteOutcome, type RemoteRun } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror, hermeticGitEnv } from "./mirror.js";
@@ -107,7 +107,7 @@ import { applyOwnerAnswer, clearAgentLocalWork, dropOwnerAgent, invalidateUnpubl
   queueOwnerGuidance, setOwnerPause, skipFinalReview } from "./ownerControls.js";
 import { startInteractiveSession, type InteractiveSession, type TerminalInput, type TerminalOutput } from "./interactive.js";
 import {
-  closerFor, defaultTerminalBackend,
+  closerFor, defaultTerminalBackend, probePrimary,
   resolveAgentLauncher,
   terminalWorkspace, issueTerminalWorkspace,
   type TerminalBackend,
@@ -122,7 +122,7 @@ import {
   workspaceLocationFromConfig,
   type WorkspaceLocation
 } from "./workspace.js";
-import { issueCommand, renderIssueReport } from "./issueReport.js";
+import { issueCommand, renderIssueReport, runOutcome } from "./issueReport.js";
 import { shellQuote } from "./agentHookSync.js";
 import { wipeIssue } from "./wipeIssue.js";
 
@@ -151,6 +151,7 @@ type StartedEffects = { cleanup: () => Promise<void>; opened?: OpenOwnerAgentCli
 export type CliDependencies = {
   codexQuota?: CodexQuotaReader;
   remoteReply?: (url: string) => void;
+  remoteRegistration?: (run: RemoteRun) => void;
   io?: Partial<CliIo>;
   terminalBackend?: TerminalBackend;
   terminalProfileHost?: TerminalProfileHost | null;
@@ -509,7 +510,7 @@ Use the Coord tab to answer questions. Closing the page keeps work running.
 
 const commandDescriptions: Record<string, string> = {
   start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Example: coord start 161 --product /repository.",
-  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>] or coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>] to open the server page through a private SSH tunnel. Keep this command open while viewing.",
+  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>] or coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>] to open the server page through a private SSH tunnel. The command closes the tunnel and reports the outcome when the run ends. Ctrl-C closes only the tunnel.",
   run: "Start or join the coordinator for an existing issue. Example: coord run --issue 161.",
   status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
   resume: "Clear manual pause, or release one named hold; this changes state only unless --run is supplied for a stopped coordinator. Example: coord resume --issue 161 --agent codex --reset-nudge-budget.",
@@ -1282,7 +1283,8 @@ const defaultStartEffects = (backend: TerminalBackend, headless: boolean): NonNu
 
 class LaunchFailure extends Error {}
 
-const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void): NonNullable<CliDependencies["manualUi"]> => async (input) => {
+const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void,
+  register?: CliDependencies["remoteRegistration"]): NonNullable<CliDependencies["manualUi"]> => async (input) => {
   const terminal = backend.create({ ...terminalWorkspace(input), root: input.root, settings: input.settings });
   await terminal.preflight(input.agents);
   terminal.beginManualCapture?.();
@@ -1297,7 +1299,7 @@ const defaultManualUi = (backend: TerminalBackend, reply?: (url: string) => void
     if (problems.length) throw new LaunchFailure(problems.join("\n"));
     if (opened) return { ...opened, pending };
     if (!terminal.remoteLink || !reply) throw new LaunchFailure("Remote viewer unavailable");
-    reply(await terminal.remoteLink("manual", input.agents));
+    reply(await terminal.remoteLink("manual", input.agents, false, primary => register?.({ start: null, primary })));
     return { status: "opened", count: 0 };
   } finally { await terminal.closeCapture?.(); }
 };
@@ -1396,6 +1398,48 @@ function readyClones(paths: IssueRuntimePaths, start: ReturnType<typeof readStar
   return refused.map(({ agent, reason }) => ({ agent, reason: redactDiagnostic(reason) ?? "readiness refused" }));
 }
 
+/** Observe the original registration without launching a coordinator or taking a claim. */
+async function remoteOutcome(workspace: StartResolution, key: string, run: RemoteRun, runner: ProcessRunner,
+  cwd: string): Promise<RemoteOutcome | undefined> {
+  const probe = () => run.primary ? probePrimary(run.primary, runner, cwd) : "unknown";
+  const check = async (): Promise<RemoteOutcome | undefined> => {
+    if (key === "manual") {
+      // Issue numbers are positive, so zero selects only workspace-wide claims.
+      const owner = currentRunner(workspace.runtimeRoot, 0);
+      const session = await probe();
+      if (session === "reopened" || (session === "gone" && !owner))
+        return { code: 0, text: "Manual mode detached. Check the output of coord detach manual for any refused clone resets." };
+      return;
+    }
+    const issue = parseIssue(key);
+    const paths = existingIssueRuntime(workspace, issue);
+    // Read ownership before the result. Recovery can retry a saved failure
+    // without clearing it and publishes the new result before releasing.
+    const busy = currentRunner(paths?.coordRoot ?? workspace.runtimeRoot, issue)?.issue === issue;
+    if (!paths) {
+      if (!busy && !statSync(issueRuntimePaths(workspace.runtimeRoot, issue).issueRoot, { throwIfNoEntry: false }) &&
+          (!run.primary || await probe() === "gone"))
+        return { code: 4, text: `Issue ${issue}: The original run was removed.` };
+      return;
+    }
+    const start = readStartState(paths);
+    if (issueIdentity(issue, start) !== run.start)
+      return { code: 4, text: `Issue ${issue}: The original run was replaced.` };
+    const state = readCursorsState(paths);
+    if (state.completed || state.abandoned) return busy ? undefined : runOutcome(start, state);
+    const session = await probe();
+    // A new coordinator can already own a reopened session of the same run.
+    if (session === "reopened" || (session === "gone" && !busy)) return runOutcome(start, state);
+  };
+  try {
+    const first = await check();
+    if (!first) return;
+    // A detach may have started while the session listing was in flight.
+    const second = await check();
+    if (second?.code === first.code && second.text === first.text) return second;
+  } catch { /* Unreadable or conflicting state and failed probes are not evidence of an end. */ }
+}
+
 export const runCli = async (argv: readonly string[], dependencies: CliDependencies = {}): Promise<number> => {
   const io: CliIo = { ...defaultIo, ...dependencies.io };
   const reply = dependencies.remoteReply;
@@ -1426,7 +1470,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     (dependencies.makeRunLoop === undefined
       ? defaultStartEffects(terminalBackend, !!reply)
       : async () => ({ cleanup: async () => undefined }));
-  const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend, reply);
+  const manualUi = dependencies.manualUi ?? defaultManualUi(terminalBackend, reply, dependencies.remoteRegistration);
   const setup = { ...workspaceCommands, ...dependencies.workspaceCommands };
   const sessionExists =
     dependencies.sessionExists ??
@@ -1835,7 +1879,9 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (!reply || !terminal.remoteLink) throw new Error("Remote viewer unavailable");
       await recoverCompletion(latest);
       if (!currentState().completed) throw new Error("Issue completion changed.");
-      reply(await terminal.remoteLink(issue, start.agents, true));
+      const url = await terminal.remoteLink(issue, start.agents, true);
+      dependencies.remoteRegistration?.({ start: issueIdentity(issue, start), primary: null });
+      reply(url);
       return 0;
     };
     // The live primary may disappear during recovery or link registration.
@@ -1854,7 +1900,10 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (latest.completed) return completedLink(latest);
       const agents = start.agents.filter(agent => latest.activeRoster.includes(agent.id));
       let url;
-      try { url = await terminal.remoteLink(issue, agents, false); }
+      try {
+        url = await terminal.remoteLink(issue, agents, false, primary =>
+          dependencies.remoteRegistration?.({ start: issueIdentity(issue, start), primary }));
+      }
       catch (error) { return linkAfterCompletion(error); }
       reply(url);
       return 0;
@@ -2177,9 +2226,31 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (entry === undefined) throw new Error(`remote "${name}" is not configured.`);
       return await remote([entry.host, key, entry.repository], io, { agents, saved: true });
     }
-    if (command === "remote-host") {
-      const { key, product, agents } = remoteRequest(rest);
+    if (command === "remote-watch" || command === "remote-host") {
+      const watch = command === "remote-watch";
+      const { key, product, agents } = remoteRequest(watch ? rest.slice(0, -1) : rest);
       const cwd = resolve(io.env.HOME ?? homedir(), product);
+      const workspace = () => resolveStart({ flags: new Map([["product", cwd]]), positionals: [] }, io);
+      if (watch) {
+        const run = remoteRun(rest[rest.length - 1], key);
+        const target = workspace();
+        const closed = new AbortController();
+        const stop = () => closed.abort();
+        process.stdout.on("error", stop);
+        try {
+          while (!closed.signal.aborted) {
+            const outcome = await remoteOutcome(target, key, run, runner, cwd);
+            if (closed.signal.aborted) break;
+            // Heartbeats also detect a desktop that closed the SSH channel.
+            io.stdout(outcome ? remoteLine("outcome", outcome) : "\n");
+            if (outcome) break;
+            await wait(Math.min(3000, target.config.pollIntervalMs), undefined, { signal: closed.signal });
+          }
+        } catch (error) {
+          if (!closed.signal.aborted && (error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
+        } finally { process.stdout.off("error", stop); }
+        return 0;
+      }
       const ignore = () => { /* SSH may disappear during startup. */ };
       const send = (write: CliIo["stdout"], message: string) => {
         try { write(message); }
@@ -2190,14 +2261,22 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       process.stderr.on("error", ignore);
       try {
         if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}. Check the server path and run coord onboard ${shellQuote(cwd)}.`);
-        return await runCli(
+        let registration: RemoteRun | undefined;
+        const code = await runCli(
           [key, "--product", cwd, "--owner-ui", "xterm", ...(agents === undefined ? [] : ["--agents", agents])],
           {
             ...dependencies,
             io: { ...io, cwd, stdout: message => send(io.stderr, message), stderr: message => send(io.stderr, message) },
+            remoteRegistration: run => { registration = run; },
             remoteReply: url => send(io.stdout, "coord-link: " + url + "\n")
           }
         );
+        if (code === 0 && registration) {
+          send(io.stdout, remoteLine("run", registration));
+          const outcome = await remoteOutcome(workspace(), key, registration, runner, cwd);
+          if (outcome) send(io.stdout, remoteLine("outcome", outcome));
+        }
+        return code;
       } finally {
         process.off("SIGHUP", ignore);
         process.stdout.off("error", ignore);
