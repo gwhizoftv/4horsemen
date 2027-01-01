@@ -1,0 +1,28 @@
+{
+  "protocolVersion": 1,
+  "issue": 402,
+  "issueSessionId": "issue-402:49eda2f5ba28297404c2d04dae708a33d4cbe8a8",
+  "agent": "codex",
+  "inputSetHash": "8aaca19e70eb3a3cef0f773f82d6e7c364abb9ef8b34f1543478d235b3a33dec",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "a31fd3ba9d5b0f148ad1b5d441b4432777811398",
+  "scopeHash": "8915693f54d3710a300f6b35d2bca6dd6fdf05e61d9a049fcfb962c53fafb9a8",
+  "approvedPaths": [
+    "README.md",
+    "docs/coord-driver.md",
+    "docs/setup-workspace.md",
+    "scripts/lib/launcher.sh",
+    "src/cli.ts",
+    "src/issueReport.ts",
+    "src/setupWorkspace.ts",
+    "src/state.ts",
+    "src/tmux.ts",
+    "test/cli.test.ts",
+    "test/install.configuration.test.ts",
+    "test/install.launchers.test.ts",
+    "test/install.mailbox.test.ts",
+    "test/issueReport.test.ts",
+    "test/state.test.ts",
+    "test/tmux.test.ts"
+  ]
+}
