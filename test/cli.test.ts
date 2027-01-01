@@ -4340,6 +4340,10 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     unreadable: { exitCode: 1, stdout: "", stderr: "error connecting to /tmp/coord-fixture/default (Permission denied)\n" }
   };
 
+  // Node reports a failed write only after the write has returned.
+  const failWrite = () => process.nextTick(() =>
+    process.stdout.emit("error", Object.assign(new Error("SSH closed"), { code: "EPIPE" })));
+
   it("answers remote-host with private lines for manual, new, live and completed issues", async () => {
     const product = registeredWorkspace({ agents: ["claude", "codex"] });
     generatedFiles(product.clones[1]!, "codex");
@@ -4377,6 +4381,7 @@ describe("CLI — install, doctor, and the hook bridge", () => {
           if (disconnected) throw Object.assign(new Error("SSH closed"), { code: "EPIPE" });
           output.push(s);
           if (s.startsWith("coord-link:")) linked();
+          if (s === expected.at(-1)) failWrite();
         }, stderr: s => diagnostics.push(s) }
       });
       expect(result, diagnostics.join("")).toBe(0);
@@ -4429,12 +4434,10 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       const stderr = vi.fn();
       const code = await runCli(["remote-watch", ...words], { processRunner, io: { stderr, stdout: line => {
         const word = /^coord-outcome: (.+)\n$/.exec(line)?.[1];
-        // Node reports a failed write only after the write has returned.
-        const closed = () => process.nextTick(() => process.stdout.emit("error", Object.assign(new Error("SSH closed"), { code: "EPIPE" })));
-        if (word) { outcome = JSON.parse(Buffer.from(word, "base64url").toString()) as RemoteOutcome; closed(); return; }
+        if (word) { outcome = JSON.parse(Buffer.from(word, "base64url").toString()) as RemoteOutcome; failWrite(); return; }
         expect(line).toBe("\n");
         const change = changes.shift();
-        if (change) change(); else closed();
+        if (change) change(); else failWrite();
       } } });
       expect(stderr).not.toHaveBeenCalled();
       expect(code).toBe(outcome ? 0 : 1);
