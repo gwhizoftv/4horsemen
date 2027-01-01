@@ -329,6 +329,7 @@ export const buildWorkspaceConfig = (input: WorkspaceConfigInput, stamp: Coordin
     ...(declared.finalReviewer === undefined ? {} : { finalReviewer: declared.finalReviewer }),
     digestPaths: declared.digestPaths ?? [],
     contextPaths: declared.contextPaths ?? [],
+    remotes: input.saved?.remotes ?? [],
     checks,
     ...(dependencyInstall !== undefined && { dependencyInstall }),
     postComplete: declared.postComplete,

@@ -50,7 +50,7 @@ export type RunVerificationInput = {
   journal: VerificationJournal;
   /** Operator progress only; verification decisions continue to use receipts and checkpoints. */
   progress?: (message: string) => void;
-  phase: "candidate" | "finalization";
+  phase: "candidate" | "review" | "finalization";
   /** A baseline is diagnostic only. A resumed final gate must execute afresh. */
   execution?: "baseline" | "fresh";
   pin: string;
@@ -535,7 +535,7 @@ export const runVerification = async (input: RunVerificationInput): Promise<RunV
             : await input.processRunner(argv, install?.cwd ?? target, { env: install?.env ?? environment.env });
         } catch (error) {
           const launch = error as NodeJS.ErrnoException & { path?: string };
-          if (input.phase === "finalization" && launch?.code === "ENOENT" && launch.path === argv[0] && existsSync(target)) {
+          if (input.phase !== "candidate" && launch?.code === "ENOENT" && launch.path === argv[0] && existsSync(target)) {
             result = { exitCode: 127, stdout: "", stderr: `Missing executable: ${argv[0]} (ENOENT)` };
           } else {
             writeFileSync(logPath, `$ ${argv.join(" ")}\n${String(error)}\n`, { mode: 0o600 });

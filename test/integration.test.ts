@@ -86,6 +86,7 @@ describe("four-agent coordinator canary", () => {
         maxRevisionRounds: 3,
         prPolicy: "owner-only",
         finalReviewer: "antigravity",
+        reviewVerification: true,
         automationDigest: "b".repeat(64),
         automationDigestScheme: "sha256-length-prefixed-v1",
         automationDigestSources: [{ id: "config", sha256: "b".repeat(64) }],
@@ -218,20 +219,7 @@ describe("four-agent coordinator canary", () => {
         expect(readCursorsState(paths).issueCursor.stepId).toBe(stepId);
       };
 
-      expectStep("R1.join");
-      for (const agent of agents) {
-        const order = currentOrder(agent);
-        submit(
-          agent,
-          JSON.stringify({
-            ...commonArtifact(order, "participation-ready"),
-            baselineSha,
-            automationDigest: order.automationDigest
-          })
-        );
-      }
-      await loop.runTick();
-
+      expect(readCursorsState(paths).accepted).toEqual([]);
       expectStep("R2.plan");
       expect(currentOrder("claude").task).toContain("smallest change that fully solves it");
       const plan = `# Implementation Plan
@@ -720,7 +708,8 @@ Implement the selected product files.
         branch: "issue-1/cursor-final",
         url: "https://github.com/example/fixture/pull/1"
       });
-      expect(checkArgv).toEqual([["node", "-e", "process.exit(0)"]]);
+      // The agreed revision, the final fix and the uncached finalization, once each.
+      expect(checkArgv).toEqual(Array(3).fill(["node", "-e", "process.exit(0)"]));
       expect(final.accepted.find((submission) => submission.stepId === "R7.finalize")?.productPin).toBe(finalSha);
       expect(git(cursorClone, "show", `${finalSha}:src/revision.txt`)).toBe("revision one, reviewed");
       expect(final.finalReview?.comment).toEqual({ finalSha, id: 11, warning: null });

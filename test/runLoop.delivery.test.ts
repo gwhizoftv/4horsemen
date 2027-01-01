@@ -6,7 +6,7 @@ import { agentRuntimePaths } from "../src/paths.js";
 import { mutateCursorsState, readCursorsState, readJournal, readStartState, releaseHold, writeCursorsState } from "../src/state.js";
 import { renderIssueReport } from "../src/issueReport.js";
 import { randomUUID } from "node:crypto";
-import { safetyFixture } from "./support/runLoopFixture.js";
+import { minimalPlan, safetyFixture, seedGuardReuse } from "./support/runLoopFixture.js";
 
 describe("durable delivery safety", () => {
   it("repeats a current scrollback wait every three minutes across restarts without sending or duplicating evidence", async () => {
@@ -444,6 +444,8 @@ describe("durable delivery safety", () => {
   it.each(["claude", "codex"].flatMap((vendor) => [420_000, 30 * 60_000].map((delay) => ({ vendor, delay }))))(
     "validates $vendor completion after $delay ms of quiet work", async ({ vendor, delay }) => {
       const f = safetyFixture(vendor);
+      // Exercise a saved result in one of the existing handoffs.
+      const reused = vendor === "codex" && delay === 420_000 ? seedGuardReuse(f.paths).start.guardReuse?.codex : undefined;
       await f.tick(); f.advance(1); f.working();
       const actionId = readCursorsState(f.paths).agents[vendor]!.actionId!;
       for (const wait of [300_000, 60_000]) { f.advance(wait); await f.tick(); }
@@ -452,23 +454,22 @@ describe("durable delivery safety", () => {
       const start = readStartState(f.paths);
       const mirror = new BareMirror(f.paths.mirror, start.origin, async (args) => {
         if (args[2] === "rev-parse") return { exitCode: 0, stdout: Buffer.from(`${sha}\n`), stderr: "" };
-        if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(JSON.stringify({
-          protocolVersion: 1, artifact: "participation-ready", issue: start.issue, issueSessionId: start.issueSessionId,
-          agent: vendor, baselineSha: start.baselineSha, automationDigest: start.automationDigest
-        })), stderr: "" };
+        if (args[2] === "show") return { exitCode: 0, stdout: Buffer.from(minimalPlan), stderr: "" };
         return { exitCode: 0, stdout: Buffer.alloc(0), stderr: "" };
       });
       writeFileSync(agentRuntimePaths(f.paths, vendor).complete, `${sha}\n`);
       const after = await f.makeLoop({ mirror }).runTick();
       expect(after.paused).toBe(false);
-      expect(after.accepted).toContainEqual(expect.objectContaining({ agent: vendor, stepId: "R1.join", submissionSha: sha }));
-      expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({ type: "agent-lifecycle", agent: vendor,
-        details: expect.objectContaining({ kind: "containment-coverage", hook: "unverified", shim: "unverified" }) }));
-      expect(f.messages.join("\n")).toContain(`WARNING: ${vendor} containment hook=unverified shim=unverified`);
-      expect(readJournal(f.paths)).toContainEqual(expect.objectContaining({
+      expect(after.accepted).toContainEqual(expect.objectContaining({ agent: vendor, stepId: "R2.plan", submissionSha: sha }));
+      const journal = readJournal(f.paths);
+      const coverage = journal.filter(event => event.actionId === actionId && event.details.kind === "containment-coverage");
+      expect(coverage).toMatchObject([{ type: "agent-lifecycle", agent: vendor,
+        details: { shim: "unverified", ...(reused ? { hook: "active", reused } : { hook: "unverified" }) } }]);
+      expect(f.messages.some(line => line.includes(`WARNING: ${vendor} containment`))).toBe(!reused);
+      expect(journal).toContainEqual(expect.objectContaining({
         type: "verify-result", agent: vendor, actionId, submissionSha: sha, details: { ok: true }
       }));
-      expect(readJournal(f.paths).filter((event) => event.type === "nudged" && event.actionId === actionId)).toHaveLength(1);
+      expect(journal.filter((event) => event.type === "nudged" && event.actionId === actionId)).toHaveLength(1);
     }
   );
 

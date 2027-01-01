@@ -61,6 +61,7 @@
   "prPolicy": "coord-open-unmerged",
   "digestPaths": [],
   "contextPaths": ["docs/repo-map.md"],
+  "remotes": [],
   "pollIntervalMs": 1000,
   "verify": {
     "precommit": [{ "name": "check:fast", "argv": ["pnpm", "check:fast"] }],

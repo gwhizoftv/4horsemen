@@ -13,7 +13,7 @@ import { assertCopilotHookExclusivity, assertCopilotLaunchReady } from "./copilo
 import { readCodexQuota, setUpCodexQuota, type CodexQuotaReader } from "./codexQuota.js";
 import { agentCodexHome, copilotConfiguredModel, type GrokHost } from "./agentTrust.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
-import { guardShellRequest, recordContainmentProbe, shellGuardResponse } from "./shellGuard.js";
+import { guardShellRequest, recordContainmentProbe, reusableGuards, shellGuardResponse } from "./shellGuard.js";
 import { buildAnalytics, finalReviewForRun, renderAnalytics, renderElections, renderFinalReviews, type FinalReviewAnalytics } from "./analytics.js";
 import { electionRows, type ElectionRow } from "./electionAnalytics.js";
 import { existingLifecycle, initializeAgentLifecycle, readAgentLifecycle } from "./agentLifecycle.js";
@@ -55,7 +55,7 @@ import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, r
 import { setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
 import { awaitHandover, claimRunner, claimWorkspace, currentRunner, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, type RunnerRecord } from "./coordinatorRunner.js";
-import { remote, remoteRequest } from "./remote.js";
+import { remote, remoteRequest, remoteUsage } from "./remote.js";
 import { issueIdentity, startIdentity, viewerCommand, xtermReport } from "./xtermOwnerUi.js";
 import type { TerminalProfileHost } from "./terminalProfiles.js";
 import { BareMirror } from "./mirror.js";
@@ -373,7 +373,8 @@ Usage:
   coord onboard <repository> [--coord-runtime <path>] [--completes-root <path>] [--agents <a,b,c>] [--profile <p>] [--declare <file>]
                 [--github-account <login>] [--base-branch <branch>] [--no-terminal-profiles] [--no-codex-quota]
   coord <issue> [--product <path>] [--agents <a,b,c>] [--profile <solo|reviewed|consensus>] [--pause] [-v|--verbose]
-  coord remote <ssh-host> <issue|manual> <repository-on-host>
+  coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>]
+  coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>]
   coord manual [--product <path> | --config <path> --coord-runtime <path>]
   coord install --product <path> --coord-runtime <external-path> --agents <a,b,c> [--profile <p>]
                 [--completes-root <path>] [--clone-root <dir>] [--declare <file>] [--github-account <login>] [--base-branch <branch>]
@@ -425,7 +426,7 @@ Use --no-terminal-profiles to skip Terminal access during setup.
 From an agent clone, \`coord next --issue N\` resolves the runtime via
 coord.workspaceConfig and the caller via consensus.agentId (or --agent / COORD_AGENT).
 Use \`-v\` / \`--verbose\` on \`coord N\`, start, or run for tick-level nudge logs.
-Phase changes (R1.join → R2.plan, …) always print.
+Phase changes (R2.plan → R3.review, …) always print.
 Pauses and holds keep the coordinator waiting without advancing work; Ctrl-C stops it.
 Plain \`coord resume\` clears only manual pause. \`--agent\` releases exactly one hold
 for that agent; if ambiguous, use \`--hold\`. Nudge-loop release still requires
@@ -503,7 +504,7 @@ Use the Coord tab to answer questions. Closing the page keeps work running.
 
 const commandDescriptions: Record<string, string> = {
   start: "Start an issue from its GitHub description and launch agents; existing runtime is not overwritten. Example: coord start 161 --product /repository.",
-  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> to open the server page through a private SSH tunnel. Keep this command open while viewing.",
+  remote: "Run coord remote <ssh-host> <issue|manual> <repository-on-host> [--agents <a,b,c>] or coord remote <remote-name> <issue|manual> [--agents <a,b,c>] [--product <path>] to open the server page through a private SSH tunnel. Keep this command open while viewing.",
   run: "Start or join the coordinator for an existing issue. Example: coord run --issue 161.",
   status: "Read an issue's progress, warnings and recovery commands without changing work. Example: coord status --issue 161.",
   resume: "Clear manual pause, or release one named hold; this changes state only unless --run is supplied for a stopped coordinator. Example: coord resume --issue 161 --agent codex --reset-nudge-budget.",
@@ -1954,6 +1955,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
     // Do this before resumable state exists: attach/recovery must not launch a
     // pane while a fresh-start updater is still replacing its executable.
     const agentVersions = await updateAgentVersions(roster, runner, io);
+    const guardReuse = reusableGuards(coordRoot, roster, agentVersions);
     let effects: StartedEffects | null = null;
     createIssueRuntime(paths, roster.map((agent) => agent.id));
     try {
@@ -1969,7 +1971,8 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         baseBranch: config.baseBranch,
         maxRevisionRounds: config.maxRevisionRounds,
         // Only runs started with a frozen preference have a final review.
-        ...(profile === "consensus" ? { finalReviewer: config.finalReviewer ?? "antigravity" } : {}),
+        // Likewise for the full checks that must pass before consensus.
+        ...(profile === "consensus" ? { finalReviewer: config.finalReviewer ?? "antigravity", reviewVerification: true as const } : {}),
         prPolicy: config.prPolicy,
         automationDigest: digest.digest,
         automationDigestScheme: "sha256-length-prefixed-v1",
@@ -1981,6 +1984,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         configPath,
         agents: roster,
         agentVersions,
+        guardReuse,
         checks: effective.checks,
         ...(config.dependencyInstall && { dependencyInstall: config.dependencyInstall }),
         ...(postComplete.length ? { postComplete, project: config.project, productRoot } : {}),
@@ -2059,9 +2063,33 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
   }
 
   try {
-    if (command === "remote") return await remote(rest, io);
+    if (command === "remote") {
+      if (rest.length === 3 && !rest[0]!.startsWith("-") && !rest[1]!.startsWith("-") &&
+          rest[2] !== "--agents" && rest[2] !== "--product") {
+        return await remote(rest, io);
+      }
+      const parsed = parseArgs(rest);
+      allowedFlags(parsed, parsed.positionals.length === 2 ? ["agents", "product"] : ["agents"]);
+      const agents = parsed.flags.get("agents");
+      if (parsed.positionals.length === 3) return await remote(parsed.positionals, io, { agents });
+      if (parsed.positionals.length !== 2) throw new Error(remoteUsage);
+      const [name, key] = parsed.positionals as [string, string];
+      let remotes: CoordinatorConfig["remotes"];
+      try {
+        remotes = readConfig(locateWorkspace(parsed, io, readConfig).configPath).remotes;
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        throw new Error(`${detail}\n${remoteUsage}`, { cause: error });
+      }
+      if (remotes.length === 0) {
+        throw new Error(`No remotes are configured, so "${name}" needs an SSH host and a repository.\n${remoteUsage}`);
+      }
+      const entry = remotes.find((candidate) => candidate.name === name);
+      if (entry === undefined) throw new Error(`remote "${name}" is not configured.`);
+      return await remote([entry.host, key, entry.repository], io, { agents, saved: true });
+    }
     if (command === "remote-host") {
-      const { key, product } = remoteRequest(rest);
+      const { key, product, agents } = remoteRequest(rest);
       const cwd = resolve(io.env.HOME ?? homedir(), product);
       const ignore = () => { /* SSH may disappear during startup. */ };
       const send = (write: CliIo["stdout"], message: string) => {
@@ -2073,9 +2101,14 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       process.stderr.on("error", ignore);
       try {
         if (!existsSync(cwd)) throw new Error(`No repository at ${cwd}. Check the server path and run coord onboard ${shellQuote(cwd)}.`);
-        return await runCli([key, "--product", cwd, "--owner-ui", "xterm"], { ...dependencies,
-          io: { ...io, cwd, stdout: message => send(io.stderr, message), stderr: message => send(io.stderr, message) },
-          remoteReply: url => send(io.stdout, "coord-link: " + url + "\n") });
+        return await runCli(
+          [key, "--product", cwd, "--owner-ui", "xterm", ...(agents === undefined ? [] : ["--agents", agents])],
+          {
+            ...dependencies,
+            io: { ...io, cwd, stdout: message => send(io.stderr, message), stderr: message => send(io.stderr, message) },
+            remoteReply: url => send(io.stdout, "coord-link: " + url + "\n")
+          }
+        );
       } finally {
         process.off("SIGHUP", ignore);
         process.stdout.off("error", ignore);

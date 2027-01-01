@@ -475,7 +475,7 @@ describe("tmux boundary", () => {
     ]);
   });
 
-  it("uses Claude's installed editor mode without typing a literal prelude in normal mode", () => {
+  it("uses Claude's installed editor mode without typing a literal prelude in normal mode", async () => {
     const root = mkdtempSync(join(tmpdir(), "coord-claude-editor-"));
     roots.push(root);
     const agent = { id: "claude", root, launcher: "start-claude.sh", delivery: "both" as const };
@@ -485,6 +485,12 @@ describe("tmux boundary", () => {
     writeFileSync(path, JSON.stringify({ editorMode: "normal" }));
     expect(resolveNudgeKeys(agent, "❯")).toEqual({ prelude: [], submit: ["Escape", "Enter"] });
     expect(resolveNudgeKeys({ ...agent, nudgePrelude: ["Escape"] }, "❯").prelude).toEqual(["Escape"]);
+    // The live command mode still rules out Space, even with no prelude.
+    const calls: Array<{ args: readonly string[] }> = [];
+    const runner = runnerWithPrompt(calls, "0\tclaude\t0\t0", claudePane("Try this", "-- NORMAL --"));
+    expect(await new TmuxController(runner, null, null, null, noopSleep).nudge(1, agent, "/a"))
+      .toMatchObject({ reason: "claude-composer-not-ready" });
+    expect(calls.some(({ args }) => args.includes("send-keys"))).toBe(false);
     writeFileSync(path, JSON.stringify({ editorMode: "vim" }));
     expect(resolveNudgeKeys(agent, "❯").prelude).toEqual(["a"]);
     expect(resolveNudgeKeys(agent, "❯\n-- INSERT --").prelude).toEqual([]);
@@ -1465,8 +1471,8 @@ describe("tmux boundary", () => {
   });
 
   it.each([
-    [boxedCodexPane("Ask Codex to do anything"), "1 composer line, line 1 [text redacted]"],
-    [boxedCodexPane("first draft row\n  wrapped row"), "2 composer lines, line 1 [text redacted]"],
+    [boxedCodexPane("Ask Codex to do anything"), "1 composer line, line 1 [text redacted]", ["Space"]],
+    [boxedCodexPane("first draft row\n  wrapped row"), "2 composer lines, line 1 [text redacted]", ["Space"]],
     [boxedCodexPane("\n  private continuation"), "2 composer lines, line 2 [text redacted]"],
     [boxedCodexPane("\n  ────────────"), "2 composer lines, line 2 ────────…"],
     [codexPane("─".repeat(80), "\n  ───"), "2 composer lines, line 2 ───"],
@@ -1474,12 +1480,12 @@ describe("tmux boundary", () => {
     [codexPane("────────────", "\n  ────────────"), "2 composer lines, line 2 ────────…"],
     [codexPane("  ────────────", "\n  ────────────"), "2 composer lines, line 2 ────────…"],
     [boxedCodexPane() + "\nUnexpected dialog", "unrecognized Codex prompt box layout"]
-  ])("protects drafts and unknown layouts (case %#)", async (pane, detail) => {
+  ] as [string, string, string[]?][])("protects drafts and unknown layouts (case %#)", async (pane, detail, keys = []) => {
     const calls: Array<{ args: readonly string[] }> = [];
     const controller = new TmuxController(runnerWithPrompt(calls, "0\tcodex\t0\t0", pane), null, null, null, noopSleep);
     expect(await controller.nudge(1, { id: "codex", root: "/clone", launcher: "codex", delivery: "both" }, "/a"))
       .toEqual({ status: "busy", stage: "prompt", reason: "codex-composer-not-ready", detail });
-    expect(calls.some(({ args }) => args.includes("send-keys"))).toBe(false);
+    expect(calls.filter(({ args }) => args.includes("send-keys")).map(({ args }) => args.at(-1))).toEqual(keys);
   });
 
   it("vetoes a live Codex turn but not prose about one, and ignores the retired idle line", () => {
@@ -1521,7 +1527,7 @@ describe("tmux boundary", () => {
       return { outcome, keys };
     };
     const prompt = `Read and execute coordinator action ${action} digest ${"a".repeat(64)} at /a`;
-    expect(await attempt({ draft: "Owner draft" })).toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready" }, keys: [] });
+    expect(await attempt({ draft: "Owner draft" })).toMatchObject({ outcome: { status: "busy", reason: "codex-composer-not-ready" }, keys: ["Space"] });
     expect(await attempt({ body: "Trust this folder?" })).toMatchObject({ outcome: { status: "busy", reason: "trust-dialog" }, keys: [] });
     for (const [gate, reason] of [["0\tbash\t0\t0\n", "foreground-mismatch"], ["0\tcodex\t1\t0\n", "owner-typing"], ["0\tcodex\t0\t1\n", "input-off"]]) {
       expect(await attempt({ gate })).toMatchObject({ outcome: { status: "busy", reason }, keys: [] });
@@ -1585,7 +1591,7 @@ describe("tmux boundary", () => {
     const agent = { id, root: "/clone", launcher: `start-${id}.sh`, delivery: "both" as const, harnessProcess: "agent",
       nudgePrelude: ["a"], nudgeSubmit: ["Escape", "Enter"] };
     /** A pane that shows what was typed; `screen` may replace any later capture. */
-    const deliver = async (options: { draft?: string; screen?: (state: { typed: boolean; focused: boolean }) => string | undefined;
+    const grokDelivery = (options: { draft?: string; onSpace?: () => string; screen?: (state: { typed: boolean; focused: boolean }) => string | undefined;
       foreground?: string; resend?: boolean; remind?: string; authority?: (keys: string[]) => void } = {}) => {
       let draft = options.draft ?? "";
       let typed = false;
@@ -1597,16 +1603,44 @@ describe("tmux boundary", () => {
         for (const command of commandsIn(args)) {
           if (command[0] !== "send-keys") continue;
           keys.push(command.at(-1)!);
-          if (command.includes("-l")) { draft += command.at(-1)!; typed = true; } else draft = "";
+          if (command.includes("-l")) { draft += command.at(-1)!; typed = true; }
+          else if (command.at(-1) === "Enter") draft = "";
+          else if (command.at(-1) === "Space") draft = options.onSpace?.() ?? (draft ? draft + " " : "");
         }
         return ok();
       }, null, null, null, noopSleep);
       const authority = () => options.authority?.(keys);
-      const outcome = options.remind === undefined
-        ? await controller.nudge(1, agent, path, authority, action, digest, () => { reserved++; }, { resend: options.resend ?? false })
-        : await controller.remind(1, agent, options.remind, authority, () => { reserved++; });
-      return { outcome, keys, reserved };
+      const poll = async (id = action) => {
+        const outcome = options.remind === undefined
+          ? await controller.nudge(1, agent, path, authority, id, digest, () => { reserved++; }, { resend: options.resend ?? false })
+          : await controller.remind(1, agent, options.remind, authority, () => { reserved++; });
+        return { outcome, keys, reserved };
+      };
+      return { poll, show: (input: string) => { draft = input; } };
     };
+    const deliver = (options?: Parameters<typeof grokDelivery>[0]) => grokDelivery(options).poll();
+
+    it("tests the same suggestion again after delivery, whether Grok keeps the Space or swallows it", async () => {
+      const suggestion = "Explain the latest changes";
+      let retained = " ";
+      const pane = grokDelivery({ draft: suggestion, onSpace: () => retained });
+      const sent = ["Space", message(), "Enter"];
+      expect(await pane.poll()).toMatchObject({ outcome: { status: "sent" }, keys: sent, reserved: 1 });
+      retained = "";
+      pane.show(suggestion);
+      expect(await pane.poll()).toMatchObject({ outcome: { status: "sent" }, keys: [...sent, ...sent], reserved: 2 });
+    });
+
+    it("tests a framed draft once and never credits its Space to a later delivery", async () => {
+      const pane = grokDelivery({ draft: "my draft" });
+      const blocked = { outcome: { reason: "grok-composer-not-ready", stage: "prompt" }, keys: ["Space"], reserved: 0 };
+      expect(await pane.poll()).toMatchObject(blocked);
+      expect(await pane.poll()).toMatchObject(blocked);
+      pane.show(" ");
+      const next = "99999999-2222-3333-4444-555555555555";
+      expect(await pane.poll(next)).toMatchObject({ outcome: { reason: "grok-composer-not-ready", stage: "mid-send" },
+        keys: ["Space", renderNudgeText(path, next, digest)], reserved: 1 });
+    });
 
     it("types into an empty or suggested composer, checks the wrapped text, then presses Enter once", async () => {
       expect(await deliver()).toEqual({ outcome: { status: "sent", reason: "sent", stage: "complete" }, keys: [message(), "Enter"], reserved: 1 });
@@ -1655,7 +1689,7 @@ describe("tmux boundary", () => {
       expect(await deliver({ draft: remind, remind })).toMatchObject({ outcome: { status: "sent" }, keys: ["Enter"], reserved: 1 });
       const edited = (text: string) => text.replace("/a long volume/", "/along volume/");
       expect((await deliver({ draft: edited(remind), remind })).keys).toEqual([remind, "Enter"]);
-      expect(await deliver({ draft: edited(message()) })).toMatchObject({ outcome: { status: "busy", reason: "grok-composer-not-ready" }, keys: [] });
+      expect(await deliver({ draft: edited(message()) })).toMatchObject({ outcome: { status: "busy", reason: "grok-composer-not-ready" }, keys: ["Space"], reserved: 0 });
     });
 
     it("treats a blank row as an edit, except Grok's cursor row after a completely full line", async () => {
@@ -1667,7 +1701,7 @@ describe("tmux boundary", () => {
       const remind = "x".repeat(180);
       for (const [shown, text] of [[blankInside, undefined], [screen([...rows, ""]), undefined],
         [screen([...wrapped(remind.slice(0, 90)), "", remind.slice(90)]), remind]] as const) {
-        expect((await deliver({ screen: () => shown, ...(text === undefined ? {} : { remind: text }) })).keys).toEqual(text === undefined ? [] : [text, "Enter"]);
+        expect((await deliver({ screen: () => shown, ...(text === undefined ? {} : { remind: text }) })).keys).toEqual(text === undefined ? ["Space"] : [text, "Enter"]);
       }
       expect((await deliver({ screen: ({ typed }) => typed ? blankInside : undefined })).keys).toEqual([message()]);
       // Measured on 2.0.25: 90 characters fill this box and the cursor moves to a new row.
@@ -1682,22 +1716,22 @@ describe("tmux boundary", () => {
 
     it.each([
       ["a box cut off before its footer", clipped(grokPane("")), "grok-no-prompt"],
-      ["an owner draft", grokPane("owner draft"), "grok-composer-not-ready"],
-      ["another action", grokPane(renderNudgeText(path, "99999999-2222-3333-4444-555555555555", digest)), "grok-composer-not-ready"],
-      ["this action with owner text added", grokPane(`${message()} and more`), "grok-composer-not-ready"],
+      ["an owner draft", grokPane("owner draft"), "grok-composer-not-ready", ["Space"]],
+      ["another action", grokPane(renderNudgeText(path, "99999999-2222-3333-4444-555555555555", digest)), "grok-composer-not-ready", ["Space"]],
+      ["this action with owner text added", grokPane(`${message()} and more`), "grok-composer-not-ready", ["Space"]],
       ["a running turn", grokPane("", "   ⠦ d… 2.8s      3.0s [↓][stop]\n"), "grok-turn-chrome"],
       ["a sign-in screen", "Welcome to Grok\n❯ Sign in with your browser\n  Use an API key\n[unified]", "grok-no-prompt"],
       ["a permission prompt below the transcript", `${grokPane("")}Run this command?\n❯ 1. Yes\n  2. No\n`, "grok-no-prompt"],
       ["a running turn beside the sidebar", besideSidebar(grokPane("", "   ⠦ d… 2.8s      3.0s [↓][stop]\n")), "grok-turn-chrome"],
-      ["an owner draft beside the sidebar", besideSidebar(grokPane("owner draft")), "grok-composer-not-ready"],
+      ["an owner draft beside the sidebar", besideSidebar(grokPane("owner draft")), "grok-composer-not-ready", ["Space"]],
       ["a running turn while the transcript has the keyboard", unfocused(grokScreen([GROK_HINT], "   ⠦ d… 2.8s      3.0s [stop]\n")), "grok-turn-chrome"],
       ["an owner draft while the transcript has the keyboard", unfocused(grokPane("owner draft")), "grok-composer-not-ready"],
       ["a permission prompt beside the sidebar", besideSidebar(`${grokPane("")}Run this command?\n❯ 1. Yes\n  2. No\n`), "grok-no-prompt"],
       ["a permission prompt across the sidebar", `${besideSidebar(grokPane(""))}Run this command?\n❯ 1. Yes\n  2. No\n`, "grok-no-prompt"],
       ["a trust prompt", "Do you trust the contents of this directory?\n❯ Yes\n  No\n", "trust-dialog"],
       ["a blank screen", "", "pane-capture-unavailable"]
-    ])("types nothing at %s unless the owner forces it", async (_name, screen, reason) => {
-      expect(await deliver({ screen: () => screen })).toEqual({ outcome: expect.objectContaining({ status: "busy", reason }), keys: [], reserved: 0 });
+    ] as [string, string, string, string[]?][])("withholds the message at %s unless the owner forces it", async (_name, screen, reason, keys = []) => {
+      expect(await deliver({ screen: () => screen })).toEqual({ outcome: expect.objectContaining({ status: "busy", reason }), keys, reserved: 0 });
       expect(await deliver({ screen: () => screen, remind: "owner text" })).toMatchObject({ outcome: { status: "sent" }, keys: ["owner text", "Enter"], reserved: 1 });
     });
 
@@ -1787,7 +1821,7 @@ describe("tmux boundary", () => {
       const draft = sgr === null ? hint : `${esc}[${sgr}m${hint}${esc}[0m`;
       const { outcome, keys } = await museNudge(musePane("", draft));
       expect(outcome).toMatchObject({ status: "busy", reason: "muse-composer-not-ready" });
-      expect(keys).toEqual([]);
+      expect(keys.map((args) => args.at(-1))).toEqual(["Space"]);
     });
 
     it.each(["39", "0", "", "37", "97", "38;5;2", "38;2;204;211;219", "38;2;0;2;0"])(
@@ -1798,6 +1832,12 @@ describe("tmux boundary", () => {
         expect(keys).toEqual([]);
       }
     );
+
+    it("recognizes the wrapped placeholder when it replaces a suggestion after Space", async () => {
+      const { outcome, keys } = await museNudge(musePane("", "Try this"), placeholderPane.replace("build or log", "build\n  or log"));
+      expect(outcome.status).toBe("sent");
+      expect(keys.map((args) => args.at(-1))).toEqual(["Space", current, "sleep 0.3", "Enter"]);
+    });
 
     it("recaptures the placeholder before sending and protects a replacement draft", async () => {
       const { outcome, keys, captures } = await museNudge(placeholderPane, musePane("", "owner draft text"));
@@ -1825,10 +1865,10 @@ describe("tmux boundary", () => {
         reason: "muse-composer-not-ready" },
       { state: "a pending prompt submitted before the final recapture", pane: [musePane("", current), musePane("")],
         reason: "muse-composer-not-ready" }
-    ])("sends nothing over $state", async ({ pane, reason }) => {
+    ])("withholds the message over $state", async ({ pane, reason }) => {
       const { outcome, keys } = await museNudge(...(Array.isArray(pane) ? pane : [pane]));
       expect(outcome).toMatchObject({ status: "busy", reason });
-      expect(keys).toEqual([]);
+      expect(keys.map((args) => args.at(-1))).toEqual(!Array.isArray(pane) && reason === "muse-composer-not-ready" ? ["Space"] : []);
     });
 
     it.each([false, true])("submits this action's pending prompt without retyping it (wrapped=%s)", async (wrapped) => {
@@ -1863,13 +1903,13 @@ describe("tmux boundary", () => {
     const CLAUDE_FULL = { ...FULL, keys: ["text", "Escape", "Enter"] };
     const CLAUDE_ENTER_ONLY = { ...FULL, keys: ["Escape", "Enter"] };
     const refused = (reason: string) => ({ reason, keys: [] as string[], charges: 0 });
-    /** One Space tests unknown text in Antigravity's box. */
-    const tested = { ...refused("antigravity-composer-not-ready"), keys: ["Space"] };
+    const probed = (id: string) => ({ ...refused(`${id}-composer-not-ready`), keys: ["Space"] });
+    const tested = probed("antigravity");
     const idle = () => true;
     /** The whole screen moved two columns right. */
     const inset = (pane: string) => pane.replace(/^(?=.)/gm, "  ");
     /** Later captures repeat the last pane. */
-    const nudge = async (id: string, panes: string | string[], options: { resend?: boolean; hookIdle?: () => boolean } = {},
+    const nudgePoll = (id: string, panes: string | string[], options: { resend?: boolean; hookIdle?: () => boolean } = {},
       foreground = id === "antigravity" ? "agy" : id, harnessProcess: string | undefined = foreground) => {
       const captures = [panes].flat();
       const calls: string[][] = [];
@@ -1880,11 +1920,14 @@ describe("tmux boundary", () => {
         if (args[0] === "capture-pane") return ok(captures.length > 1 ? captures.shift()! : captures[0]!);
         return ok();
       }, null, null, null, noopSleep);
-      const { reason } = await controller.nudge(1, { id, root: "/clone", launcher: "x", delivery: "both",
-        ...(harnessProcess === "" ? {} : { harnessProcess }) }, path, undefined, action, digest, () => { charges++; }, options);
-      return { reason, charges, keys: calls.flatMap(commandsIn).filter((args) => args[0] === "send-keys")
-        .map((args) => args.at(-1)!).map((key) => key.includes("coordinator action") ? "text" : key) };
+      return async () => {
+        const { reason } = await controller.nudge(1, { id, root: "/clone", launcher: "x", delivery: "both",
+          ...(harnessProcess === "" ? {} : { harnessProcess }) }, path, undefined, action, digest, () => { charges++; }, options);
+        return { reason, charges, keys: calls.flatMap(commandsIn).filter((args) => args[0] === "send-keys")
+          .map((args) => args.at(-1)!).map((key) => key.includes("coordinator action") ? "text" : key) };
+      };
     };
+    const nudge = (...args: Parameters<typeof nudgePoll>) => nudgePoll(...args)();
 
     it.each([
       ["the exact issue 290 pane", agyPane()],
@@ -1957,9 +2000,88 @@ describe("tmux boundary", () => {
       expect(await nudge("antigravity", pane)).toEqual(expected);
     });
 
-    it("sends when one Space clears an unknown Antigravity suggestion", async () => {
-      const unknown = agyPane("> Try asking about your code");
-      expect(await nudge("antigravity", [unknown, unknown, agyPane(">")])).toEqual({ ...FULL, keys: ["Space", "text", "Enter"] });
+    const sample = "Try asking about your code";
+    const overwrite = "Overwrite existing file?\n  Overwrite\n  Cancel";
+    it.each([
+      // Allow one delayed repaint on the original Antigravity path.
+      ["antigravity", [agyPane(`> ${sample}`), agyPane(`> ${sample}`), agyPane()], FULL],
+      ["claude", [claudePane(sample, "ctx 175.9k↑ 354↓"), claudePane()], CLAUDE_FULL],
+      ["muse", [musePane("", sample), musePane("")], FULL],
+      ["codex", [boxedCodexPane(sample), boxedCodexPane()], FULL],
+      ["codex", [unboxedCodexPane("What should we build?"), unboxedCodexPane("")], FULL]
+    ] as [string, string[], typeof FULL][])("sends when one Space clears an unknown %s suggestion (case %#)", async (id, screens, sent) => {
+      expect(await nudge(id, screens)).toEqual({ ...sent, keys: ["Space", ...sent.keys] });
+    });
+
+    it.each([
+      ["claude", claudePane(sample, "Enter to confirm · Esc to cancel")],
+      ["claude", claudePane(sample, overwrite)],
+      ["claude", claudePane(sample, "Run this command?\nRun once\nSkip\nEnter to run")],
+      ["claude", claudePane(sample, "Run this command?\nRun once\nSkip\nCtrl+Enter to confirm")],
+      ["claude", claudePane(sample, "Enter to close")],
+      ["claude", claudePane(sample, "Press Enter.")],
+      ["claude", claudePane(sample, "-- VISUAL")],
+      ["claude", claudePane(sample, "Opus", "✻ Thinking… (3s · esc to interrupt)")],
+      ["muse", musePane("", "\n  owner draft")],
+      ["codex", codexPane("• Working (2s • esc to interrupt)", sample)],
+      ["codex", "Choose one\n› 1. Yes\n  2. No\n↑/↓ Navigate  enter Select"],
+      ["codex", "Choose one\n› 1. Yes\n  ? for shortcuts"],
+      ["codex", "Choose one\n› Yes\n  No\n  ? for shortcuts"],
+      ["codex", boxedCodexPane("Reply y/n.")],
+      ["codex", boxedCodexPane("Press Ctrl+C.")],
+      ["codex", unboxedCodexPane(sample, "  ? for shortcuts · Enter to select")],
+      ["codex", "Choose one\n› Choice\n  2. No\n  ? for shortcuts"],
+      ["codex", codexPane("done", sample, "Normal")]
+    ])("keeps Space out of a %s turn, command mode, continuation or menu (case %#)", async (id, pane) => {
+      expect(await nudge(id, pane)).toEqual(refused(`${id}-composer-not-ready`));
+    });
+
+    it.each([
+      ["claude", claudePane, false, CLAUDE_ENTER_ONLY],
+      ["claude", claudePane, true, CLAUDE_ENTER_ONLY],
+      ["codex", boxedCodexPane, true, ENTER_ONLY]
+    ] as const)("protects a %s draft that gains the ID after Space, including on retry (case %#)", async (id, pane, cleared, submit) => {
+      const draft = pane(`my notes on ${action}`);
+      const poll = nudgePoll(id, [pane(sample), ...(cleared ? [pane()] : []), draft, draft, pane(own)], { hookIdle: idle });
+      expect(await poll()).toEqual(probed(id));
+      expect(await poll()).toEqual(probed(id));
+      // A genuine pending message can still be submitted without retyping.
+      expect(await poll()).toEqual({ ...submit, keys: ["Space", ...submit.keys] });
+    });
+
+    it("does not probe again when the cursor was inside the draft", async () => {
+      const poll = nudgePoll("claude", [claudePane("editing"), claudePane("edit ing")]);
+      expect(await poll()).toEqual(probed("claude"));
+      expect(await poll()).toEqual(probed("claude"));
+    });
+
+    it.each([
+      ["claude", claudePane(sample), claudePane(), claudePane("", overwrite)],
+      ["codex", unboxedCodexPane(sample), unboxedCodexPane(""), unboxedCodexPane("", "  ? for shortcuts · Enter to select")]
+    ])("withholds keys from a %s dialog on the last capture and the next poll", async (id, hint, empty, dialog) => {
+      const poll = nudgePoll(id, [hint, empty, dialog], { hookIdle: idle });
+      expect(await poll()).toEqual(probed(id));
+      expect(await poll()).toEqual(probed(id));
+    });
+
+    it("tests a suggestion again after it cleared and a temporary dialog stopped delivery", async () => {
+      const hint = claudePane(sample);
+      const poll = nudgePoll("claude", [hint, claudePane(), claudePane("", overwrite), hint, claudePane()]);
+      expect(await poll()).toEqual(probed("claude"));
+      expect(await poll()).toEqual({ ...CLAUDE_FULL, keys: ["Space", "Space", ...CLAUDE_FULL.keys] });
+    });
+
+    it("checks the last capture again if a dialog disappears and returns during the retry", async () => {
+      const dialog = claudePane("", overwrite);
+      const poll = nudgePoll("claude", [claudePane(sample), claudePane(), dialog, claudePane(), dialog]);
+      expect(await poll()).toEqual(probed("claude"));
+      expect(await poll()).toEqual(probed("claude"));
+    });
+
+    it("reports the verification overlay that appears after Space cleared the suggestion", async () => {
+      const verify = agyPane(">", "", "Verifying your account");
+      expect(await nudge("antigravity", [agyPane(`> ${sample}`), agyPane(), verify]))
+        .toEqual({ ...tested, reason: "antigravity-verify-overlay" });
     });
 
     it("tests an unchanged Antigravity draft once across polls, and never edits it", async () => {
@@ -1980,7 +2102,7 @@ describe("tmux boundary", () => {
       expect(await poll()).toEqual({ status: "busy", reason: "owner-typing", stage: "gate" });
       expect(keys).toEqual([]);
       gateCloses = false; mode = 0;
-      for (let polls = 0; polls < 3; polls += 1) expect(await poll()).toMatchObject({ reason: "antigravity-composer-not-ready" });
+      for (let polls = 0; polls < 2; polls += 1) expect(await poll()).toMatchObject({ reason: "antigravity-composer-not-ready" });
       expect(keys).toEqual(["Space"]);
       // The owner types right after the next test: nothing removes what they wrote.
       shown = "> another draft";
@@ -1995,7 +2117,7 @@ describe("tmux boundary", () => {
       for (const input of ["", suggestion]) expect(await nudge("claude", claudePane(input, status))).toEqual(CLAUDE_FULL);
       expect(await nudge("claude", claudePane(own, status))).toEqual(CLAUDE_ENTER_ONLY);
       for (const input of ["my draft", `my draft ${suggestion}`, "\n  second row", `${suggestion}\n  second row`]) {
-        expect(await nudge("claude", claudePane(input, status))).toEqual(refused("claude-composer-not-ready"));
+        expect(await nudge("claude", claudePane(input, status))).toEqual(input.startsWith("my draft") ? probed("claude") : refused("claude-composer-not-ready"));
       }
       expect(await nudge("claude", [claudePane("", status), claudePane("my draft", status)])).toEqual(refused("claude-composer-not-ready"));
     });
@@ -2021,9 +2143,9 @@ describe("tmux boundary", () => {
       ["claude", "an unindented lone marker", "", claudePane("my draft\n❯")]
     ])("keeps the whole %s draft when it contains %s", async (id, _name, brand, draft) => {
       const empty = id === "claude" ? claudePane() : agyPane();
-      const spaced = id === "antigravity" && draft.includes("> my draft");
+      const spaced = draft.includes("my draft") && !draft.includes("❯ main");
       for (const hookIdle of [undefined, idle]) {
-        expect(await nudge(id, brand + draft, { hookIdle })).toEqual(spaced ? tested : refused(`${id}-composer-not-ready`));
+        expect(await nudge(id, brand + draft, { hookIdle })).toEqual(spaced ? probed(id) : refused(`${id}-composer-not-ready`));
         expect(await nudge(id, [empty, brand + draft], { hookIdle })).toEqual(refused(`${id}-composer-not-ready`));
       }
     });
@@ -2058,10 +2180,10 @@ describe("tmux boundary", () => {
       ["codex", "its own pending prompt under an old turn", codexTurn + codexInset(own), ENTER_ONLY],
       ["codex", "an empty prompt under a quoted box and prose", `${codexQuote}Looks good.\n${codexInset(codexPlaceholder)}`, FULL],
       ["codex", "an empty prompt under a quoted box and a turn summary", `${codexQuote}\n  Worked for 3s\n\n${codexInset(codexPlaceholder)}`, FULL],
-      ["codex", "a boxed draft under an old turn", codexTurn + codexInsetBox("my draft"), refused("codex-composer-not-ready")],
-      ["codex", "a draft ending in a lone marker under an old turn", codexTurn + codexInset("my draft\n  ›"), refused("codex-composer-not-ready")],
+      ["codex", "a boxed draft under an old turn", codexTurn + codexInsetBox("my draft"), probed("codex")],
+      ["codex", "a draft ending in a lone marker under an old turn", codexTurn + codexInset("my draft\n  ›"), probed("codex")],
       ["claude", "an empty box under an old turn", `❯ old prompt\n\n  Done.\n${inset(claudePane())}`, CLAUDE_FULL],
-      ["claude", "a boxed draft under an old turn", `❯ old prompt\n\n  Done.\n${inset(claudePane("my draft"))}`, refused("claude-composer-not-ready")],
+      ["claude", "a boxed draft under an old turn", `❯ old prompt\n\n  Done.\n${inset(claudePane("my draft"))}`, probed("claude")],
       ["claude", "an unclosed draft under a quoted box and prose", `${claudeQuote}  ${"─".repeat(78)}\n  ❯ my draft\n  ${"─".repeat(70)}\n    Opus`,
         refused("claude-composer-not-ready")]
     ])("reads the live %s input when an inset screen shows %s", async (id, _name, pane, expected) => {
@@ -2082,7 +2204,8 @@ describe("tmux boundary", () => {
           }
           for (const draft of ["my draft", `my draft ${suggestion}`, "\n  my draft", "my draft\n  ❯", "my draft\n\n  second paragraph"]) {
             for (const panes of [pane(draft), [pane(""), pane(draft)], [claudePane(), pane(draft)]]) {
-              expect(await nudge("claude", panes, { hookIdle })).toEqual(refused("claude-composer-not-ready"));
+              const probe = typeof panes === "string" && top === labelled(80) && !status.includes("❯") && draft.startsWith("my draft");
+              expect(await nudge("claude", panes, { hookIdle })).toEqual(probe ? probed("claude") : refused("claude-composer-not-ready"));
             }
           }
         }
@@ -2222,8 +2345,9 @@ describe("tmux boundary", () => {
         ["a live turn", `• Reviewing parser consistency (2m 39s • esc to interrupt)\n${boxed(placeholder)}`]
       ])("still refuses %s", async (_name, pane) => {
         for (const panes of [pane, [unboxed(placeholder, "  ? for shortcuts"), pane]]) {
-          expect(await nudge("codex", panes)).toEqual(notReady);
-          expect(await nudge("codex", panes, { hookIdle: idle })).toEqual(notReady);
+          const expected = typeof panes === "string" && pane.endsWith("  ? for shortcuts") ? probed("codex") : notReady;
+          expect(await nudge("codex", panes)).toEqual(expected);
+          expect(await nudge("codex", panes, { hookIdle: idle })).toEqual(expected);
         }
       });
     });
@@ -2640,14 +2764,28 @@ describe("restarting a final reviewer in place", () => {
       return ok("coord-restarted\n");
     }, null, null, null, noopSleep);
     const begin = vi.fn();
-    const { status } = await controller.restartPane(1, reviewer(PROCESS[id], undefined, id), seen, randomUUID(), begin);
-    return { status, replaced, begun: begin.mock.calls.length };
+    const outcome = await controller.restartPane(1, reviewer(PROCESS[id], undefined, id), seen, randomUUID(), begin);
+    return { ...outcome, replaced, begun: begin.mock.calls.length };
   };
   const olderAgy = (rows: string) => `Antigravity CLI\n${rows}`;
   const quoted = "⏺ Its status row reads `✻ Thinking… (3s · esc to interrupt)`:\n  ✻ Thinking… (3s · esc to interrupt)\n  Press esc to interrupt a turn.\n\n✻ Baked for 41s\n";
 
   it.each([
     ["claude", "a boxed prompt", claudePane()],
+    ["claude", "the issue 354 status line", [
+      "────────────────────────────────────────",
+      "❯ ",
+      "────────────────────────────────────────",
+      "  Opus 5.6 · 4horsemen-claude · issue-354/claude",
+      "  ctx ████░░░░░░ 44%  175.9k↑ 354↓  $12.78",
+      "  5h ░░░░░░░░░░ 2% (4h53m)  7d █████░░░░░ 50% (2d14h)",
+      "  ⏵⏵ auto mode on (shift+tab to cycle)"
+    ].join("\n")],
+    ["claude", "a question mark and branch names", claudePane("", "ready?\n  fix-enter-key · issue-1/esc · press-release · main ↑1 ↓2")],
+    ["claude", "resource counts", claudePane("", "disk space: 120GB free\ntab: 3 of 5\n↓2 ↑1 main")],
+    ["claude", "key names in paths", claudePane("", "feat/esc: 3 files\nfeat/enter = 1\nfeat.return: 2\nrepo · feature/y/n · main")],
+    ["claude", "file extensions after key and choice names", claudePane("", "y/n.txt · press enter.log")],
+    ["claude", "status rows starting with action words", claudePane("", "approve/login-flow\nallow/cors-fix\nconfirm · Opus")],
     ["claude", "a boxed prompt under an answer that quotes its status row", claudePane("", "Opus", quoted)],
     ["claude", "a prompt without a box", "❯ \n-- INSERT --\n"],
     ["claude", "a prompt without a box under a quoted status row", `${quoted}\n${idle}`],
@@ -2662,14 +2800,28 @@ describe("restarting a final reviewer in place", () => {
 
   it.each([
     ["claude", "a draft in its box", claudePane("my draft")],
+    ["claude", "a navigation hint", claudePane("", "↑/↓ Navigate  enter Select")],
+    ["claude", "a permission question", claudePane("", "Do you want to proceed?")],
+    ["claude", "bracketed keys", claudePane("", "[Enter] Accept  [Esc] Reject")],
+    ["claude", "assigned keys", claudePane("", "Enter = accept, Esc = reject")],
+    ["claude", "arrows followed by a key", claudePane("", "Use ↑/↓ then Enter")],
+    ["claude", "plain answers", claudePane("", "Continue?\n  Yes\n  No")],
+    ...[
+      "Continue?\nYes, continue\nNo, go back", "Delete it?\nNo, keep it", "Continue?\nYes   No", "Continue?\nCancel. Go back",
+      "Run this command?\nRun once\nSkip\nEnter to run", "Enter to close", "Return to retry", "Space to toggle",
+      "Run this command?\nRun once\nSkip\nCtrl+Enter to confirm", "Shift+Enter to confirm",
+      "Press Enter.", "To confirm, press Esc.", "Press Ctrl+C.", "Reply y/n.", "Answer yes/no. Then wait.",
+      "Press ctrl+c to cancel", "↓/↑ to move", "↑/↓ to pick", "Approve", "Allow once", "y/n", "yes/no"
+    ].map((dialog) => ["claude", dialog, claudePane("", dialog)]),
+    ["claude", "an unmarked action and cancel", claudePane("", "Overwrite existing file?\n  Overwrite\n  Cancel")],
     ["claude", "a draft under a blank row in its box", claudePane("\nmy draft")],
     ["claude", "a draft under a blank row without a box", "❯ \nmy draft\n"],
     ["claude", "that draft above a footer", "❯ \nmy draft\n-- INSERT --\n"],
     ["claude", "a draft that continues after a footer", "❯ \n-- INSERT --\nmy draft\n"],
-    ["claude", "a draft ending in a lone marker", "❯ \nmy draft\n❯ \n-- INSERT --\n"],
-    ["claude", "a running turn above its box", claudePane("", "Opus", "✻ Thinking… (3s · esc to interrupt)\n  ⎿ Tip: use /clear")],
-    ["claude", "a running turn in its footer", claudePane("", "Opus · esc to interrupt")],
-    ["claude", "a running turn that shows only its timer", "✽ Reading files (12s · 1.2k tokens)\n\n❯ \n-- INSERT --\n"],
+    ["claude", "a draft ending in a lone marker", "❯ \nmy draft\n❯ \n-- INSERT --\n", 'its prompt holds text on line 2: "my draft"'],
+    ["claude", "a running turn above its box", claudePane("", "Opus", "✻ Thinking… (3s · esc to interrupt)\n  ⎿ Tip: use /clear"), "its screen shows a running turn"],
+    ["claude", "a running turn in its footer", claudePane("", "Opus · esc to interrupt"), "its screen shows a running turn"],
+    ["claude", "a running turn that shows only its timer", "✽ Reading files (12s · 1.2k tokens)\n\n❯ \n-- INSERT --\n", "its screen shows a running turn"],
     ["antigravity", "a draft in its box", agyPane("> my draft")],
     ["antigravity", "a draft under a blank row in its box", agyPane(">\nmy draft")],
     ["antigravity", "a running turn", agyPane(">", undefined, "⣷ Reading file...")],
@@ -2694,9 +2846,34 @@ describe("restarting a final reviewer in place", () => {
     ["codex", "a longer sentence in place of its footer", unboxedCodexPane(undefined, "  Context 87% left in the source")],
     ["codex", "a dialog below its box", `${boxedCodexPane()}\n  Allow this command? (y/n)`],
     ["codex", "a running turn", `• Working (2s • esc to interrupt)\n${boxedCodexPane()}`]
-  ] as [Vendor, string, string][])("keeps a %s process showing %s, on either look", async (id, _name, screen) => {
+  ] as [Vendor, string, string, string?][])("keeps a %s process showing %s, on either look", async (id, _name, screen, reason) => {
     const empty = { claude: claudePane(), antigravity: agyPane(), codex: boxedCodexPane() }[id];
-    for (const screens of [[screen], [empty, screen]]) expect(await over(id, screens)).toEqual({ status: "deferred", replaced: false, begun: 0 });
+    for (const screens of [[screen], [empty, screen]]) {
+      expect(await over(id, screens)).toEqual({ status: "deferred", reason: reason ?? expect.any(String), replaced: false, begun: 0 });
+    }
+  });
+
+  it.each([
+    ["claude", claudePane("", `${esc}[1m↑/↓ Navigate  enter Select${esc}[0m`), '"↑/↓ Navigate  enter Select"'],
+    ["claude", claudePane(`Bearer\t${"a".repeat(60)}`), 'line 1: "❯ Bearer [redacted]"'],
+    ["claude", claudePane(`\n  my secret ${"a".repeat(60)}`), 'line 2: "my secret [redacted]"'],
+    ["claude", claudePane("\n  foo\u0007bar"), 'line 2: "foo bar"'],
+    ["claude", claudePane(`\n  ${"a".repeat(39)}🚀tail`), `line 2: "${"a".repeat(39)}🚀"`],
+    ["claude", claudePane("", `Enter to run ${"x ".repeat(53)}🚀tail`), `"Enter to run ${"x ".repeat(53)}🚀"`],
+    ["claude", claudePane("\n  next row"), 'line 2: "next row"'],
+    ["claude", claudePane(`\n  ${"x ".repeat(30)}`), `line 2: "${"x ".repeat(20)}"`],
+    ["claude", claudePane("", "Opus", "Workspace Trust Required"), 'trust-dialog): "Workspace Trust Required"'],
+    ["claude", claudePane("", "Opus", "Usage limit reached · please wait"), '"Usage limit reached · please wait"'],
+    ["antigravity", agyPane(">", "Allow this command? (y/n)"), '"Allow this command? (y/n)"'],
+    ["antigravity", olderAgy("> my draft\n? for shortcuts · Gemini\n"), 'line 1: "> my draft"'],
+    ["antigravity", olderAgy("> \nmy draft\n> \n? for shortcuts · Gemini\n"), 'line 2: "my draft"'],
+    ["antigravity", agyPane(">", undefined, "Verifying your account"), 'antigravity-verify-overlay): "Verifying your account"'],
+    ["codex", boxedCodexPane() + "\nUnexpected row", '"Unexpected row"']
+  ] as [Vendor, string, string][])("quotes the blocking %s row on either capture (case %#)", async (id, screen, quote) => {
+    const empty = { claude: claudePane(), antigravity: agyPane(), codex: boxedCodexPane() }[id];
+    for (const screens of [[screen], [empty, screen]]) {
+      expect(await over(id, screens)).toEqual({ status: "deferred", reason: expect.stringContaining(quote), replaced: false, begun: 0 });
+    }
   });
 
   it.each([
@@ -4001,11 +4178,11 @@ describe("Copilot CLI terminal adapter", () => {
       `${boxRule}\n❯${content ? ` ${content}` : ""}\n${boxRule}\n${customFooter}\n`;
     const shortLineBreak = `${"─".repeat(20)}\n❯ Read\n  ${fullPrompt.slice("Read ".length)}\n${"─".repeat(20)}\nInteractive · Manual Approval\n`;
     const wideMidWordBreak = `${"─".repeat(160)}\n❯ Read and execute coordinator action ${actionId} digest ${digest} at /run\n  time/action.md\n${"─".repeat(160)}\nInteractive · Manual Approval\n`;
-    const cases: Array<[string, string, string]> = [
-      ["owner draft", copilotPane("owner typing a draft"), "copilot-composer-not-ready"],
-      ["edited action path", copilotPane(editedPathPrompt), "copilot-composer-not-ready"],
-      ["short-row newline edit", shortLineBreak, "copilot-composer-not-ready"],
-      ["non-edge mid-word break", wideMidWordBreak, "copilot-composer-not-ready"],
+    const cases: Array<[string, string, string, string[]?]> = [
+      ["owner draft", copilotPane("owner typing a draft"), "copilot-composer-not-ready", ["Space"]],
+      ["edited action path", copilotPane(editedPathPrompt), "copilot-composer-not-ready", ["Space"]],
+      ["short-row newline edit", shortLineBreak, "copilot-composer-not-ready", ["Space"]],
+      ["non-edge mid-word break", wideMidWordBreak, "copilot-composer-not-ready", ["Space"]],
       ["unknown lone footer keyword", customFooterPane("", "Plan migration failed"), "copilot-no-prompt"],
       ["generic ctrl shortcut bar without mode", customFooterPane("", "ctrl+c to quit · ctrl+r to retry"), "copilot-no-prompt"],
       ["prose Plan with ctrl shortcut", customFooterPane("", "Plan migration failed · ctrl+c to dismiss"), "copilot-no-prompt"],
@@ -4016,9 +4193,10 @@ describe("Copilot CLI terminal adapter", () => {
       ["busy turn chrome after scrolled-off opening fence", "```\n⠋ Thinking... (esc to cancel)\n" + `${rule}\n❯\n${rule}\nInteractive · Manual Approval\n`, "copilot-turn-chrome"],
       ["unrecognized layout", "Some brand new Copilot UI without a composer\n", "copilot-no-prompt"]
     ];
-    for (const [label, screen, expectedReason] of cases) {
+    for (const [label, screen, expectedReason, expectedKeys = []] of cases) {
       const calls: string[][] = [];
       let typed = false;
+      let reserved = 0;
       const controller = new TmuxController(async (args) => {
         calls.push([...args]);
         if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
@@ -4026,11 +4204,42 @@ describe("Copilot CLI terminal adapter", () => {
         if (args[0] === "send-keys" && args.includes("-l")) typed = true;
         return ok();
       }, null, null, null, noopSleep);
-      const outcome = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest, () => undefined, {
+      const outcome = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest, () => { reserved += 1; }, {
         hookIdle: () => true
       });
       expect(outcome, label).toMatchObject({ status: "busy", reason: expectedReason });
-      expect(calls.some((args) => args[0] === "send-keys"), label).toBe(false);
+      expect(reserved, label).toBe(0);
+      expect(calls.filter((args) => args[0] === "send-keys").map((args) => args.at(-1)), label).toEqual(expectedKeys);
+      // Repeating on unchanged text never probes with Space a second time.
+      if (expectedKeys.length > 0) {
+        calls.length = 0;
+        const repeat = await controller.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest, () => { reserved += 1; }, {
+          hookIdle: () => true
+        });
+        expect(repeat, `${label} repeat`).toMatchObject({ status: "busy", reason: expectedReason });
+        expect(reserved, `${label} repeat`).toBe(0);
+        expect(calls.some((args) => args[0] === "send-keys"), `${label} repeat`).toBe(false);
+      }
+    }
+
+    // A Copilot startup suggestion that clears on Space allows delivery, even if Space stays before the typed message.
+    for (const retainedSpace of [false, true]) {
+      const probeCalls: string[][] = [];
+      let screen = copilotPane("Try asking about this repo");
+      const probeController = new TmuxController(async (args) => {
+        probeCalls.push([...args]);
+        if (args[0] === "display-message") return ok("0\tcopilot\t0\t0\n");
+        if (args[0] === "capture-pane") return ok(screen);
+        if (args[0] === "send-keys" && args.at(-1) === "Space") screen = copilotPane("");
+        if (args[0] === "send-keys" && args.includes("-l")) {
+          screen = copilotPane(retainedSpace ? ` ${fullPrompt}` : fullPrompt);
+        }
+        return ok();
+      }, null, null, null, noopSleep);
+      expect(await probeController.nudge(338, copilotAgent, actionPath, () => undefined, actionId, digest))
+        .toEqual({ status: "sent", reason: "sent", stage: "complete" });
+      expect(probeCalls.filter((args) => args[0] === "send-keys").map((args) => args.at(-1)))
+        .toEqual(["Space", fullPrompt, "Enter"]);
     }
 
     // Balanced fenced block quoting a spinner followed by idle prose does not block delivery.

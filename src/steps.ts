@@ -434,6 +434,14 @@ export type InternalOrder = {
   /** Optional: orders built before coordinator verification render as local mode. */
   verificationMode?: "local" | "coordinator";
   candidateResults?: readonly CandidateResults[];
+  /** Where this action's reader finds coord's full check results, and what failed on the commit being corrected. */
+  reviewEvidence?: ReviewEvidence;
+};
+
+export type ReviewEvidence = {
+  productPin: string;
+  path: string;
+  failed?: { command: string | null; exitCode: number | null; failure: string; excerpt: string; logPath: string | null };
 };
 
 export type CheckResult = {

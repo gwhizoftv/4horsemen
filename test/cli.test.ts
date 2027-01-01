@@ -14,6 +14,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeAction } from "../src/action.js";
 import { automationDigestMaterial, runCli, type CliRunLoop } from "../src/cli.js";
+import { remoteRequest } from "../src/remote.js";
 import { agentRuntimePaths, coordinatorLog, defaultCompletesRoot, issueRuntimePaths } from "../src/paths.js";
 import { buildOrder, CoordinatorRunLoop, computeImplementationSelectionDerived, computePlanSelectionDerived, runArgv, type ProcessRunner } from "../src/runLoop.js";
 import { issueCommand } from "../src/issueReport.js";
@@ -1874,7 +1875,7 @@ describe("CLI version", () => {
     expect(code).toBe(0);
     expect(errors).toEqual([]);
     expect(runs).toBe(1); expect(ticks).toBe(0);
-    expect(printed).toContain("Active step: checking agent readiness (R1.join)");
+    expect(printed).toContain("Active step: writing plans (R2.plan)");
     expect(printed).toContain("Active roster: codex, claude, cursor");
     expect(printed).not.toContain("Clone readiness");
     expect(input.isRaw).toBe(false);
@@ -1938,6 +1939,30 @@ describe("CLI version", () => {
     }) };
     return { clone, local, paths, env, output, io };
   };
+
+  it("freezes a coordinator-verified guard at the next fresh start with a clean mailbox", async () => {
+    const { clone, paths, io } = await probedClone();
+    const saved = join(paths.coordRoot, "verified-guards.json");
+    expect(await runCli(["git-guard", "--vendor", "codex", "--clone", clone], { io })).toBe(0);
+    expect(await runCli(["containment-probe", "--resolved-git", "/usr/bin/git", "--tool-result", "hook-denied",
+      "--vendor-version", "agent-reported", "--issue", "1"], { io })).toBe(0);
+    expect(existsSync(saved)).toBe(false);
+    ingestContainmentProbe(paths, clone, "codex");
+    const record = JSON.parse(readFileSync(saved, "utf8")).codex;
+    expect(record).toMatchObject({ issue: 1, version: "codex fixture-version" });
+
+    const next = issueRuntimePaths(paths.coordRoot, 2, paths.completesRoot);
+    const errors: string[] = [];
+    const startNext = () => runCli(["start", "2", "--profile", "solo", "--config", readStartState(paths).configPath,
+      "--coord-runtime", paths.coordRoot], { makeRunLoop: fakeLoop, processRunner: successfulStartGit,
+      io: { stdout: () => undefined, stderr: message => errors.push(message) } });
+    mkdirSync(next.completesIssueRoot, { recursive: true });
+    expect(await startNext()).not.toBe(0);
+    expect(errors.join("")).toContain("A completion mailbox already exists");
+    fs.rmdirSync(next.completesIssueRoot);
+    expect(await startNext()).toBe(0);
+    expect(readStartState(next).guardReuse).toEqual({ codex: record });
+  });
 
   it("records no probe for a guard file Git tracks", async () => {
     const { clone, local, output, io } = await probedClone();
@@ -2602,6 +2627,8 @@ describe("CLI", () => {
     writeFileSync(fixture.configPath, JSON.stringify({ ...JSON.parse(readFileSync(fixture.configPath, "utf8")), finalReviewer: "codex" }));
     expect(await begin("3")).toBe(0);
     expect([saved(1), saved(2), saved(3)]).toEqual(["antigravity", undefined, "codex"]);
+    const checked = (issue: number) => readStartState(issueRuntimePaths(fixture.runtime, issue)).reviewVerification;
+    expect([checked(1), checked(2)]).toEqual([true, undefined]);
 
     const skip = (issue: string) => runCli(["skip-final-review", "--issue", issue, "--coord-runtime", fixture.runtime], deps);
     expect(await skip("2")).toBe(2);
@@ -3592,6 +3619,7 @@ describe("CLI", () => {
       makeRunLoop: fakeLoop
     });
     const paths = issueRuntimePaths(fixture.runtime, 1);
+    expect(readStartState(paths).reviewVerification).toBeUndefined();
     const now = "2026-08-11T17:00:00.000Z";
     const current = readCursorsState(paths);
     writeCursorsState(
@@ -4232,7 +4260,8 @@ describe("CLI — install, doctor, and the hook bridge", () => {
   });
 
   it("answers remote-host with one private line for manual, new, live and completed issues", async () => {
-    const product = registeredWorkspace();
+    const product = registeredWorkspace({ agents: ["claude", "codex"] });
+    generatedFiles(product.clones[1]!, "codex");
     const paths = issueRuntimePaths(product.coordRoot, 1);
     const terminal = new TmuxController(undefined, null, null, null, undefined, paths.terminalGroup);
     const link = "http://127.0.0.1:41234/launch/" + "b".repeat(64);
@@ -4254,10 +4283,11 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       child = claimRunner(product.coordRoot, issue, "coordinator", env.COORD_CLAIM_HANDOVER, token => openRunnerLog(paths, token));
       return "%32";
     });
-    const launch = async (key: string) => {
+    const launch = async (key: string, agents?: string) => {
       const output: string[] = [], diagnostics: string[] = [];
       const word = Buffer.from(JSON.stringify({ key, product: product.productRoot })).toString("base64url");
-      const result = await runCli(["remote-host", word], {
+      const argv = ["remote-host", word, ...(agents === undefined ? [] : [Buffer.from(JSON.stringify(agents)).toString("base64url")])];
+      const result = await runCli(argv, {
         terminalBackend: { ...defaultTerminalBackend, create: () => terminal }, processRunner: successfulStartGit,
         makeRunLoop: () => ({ ...fakeLoop(paths), restoreTerminals: async () => undefined }),
         io: { stdout: s => {
@@ -4274,7 +4304,8 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       await launch("manual");
       await launch("manual");
       expect(host).not.toHaveBeenCalled();
-      await launch("1");
+      await launch("1", "codex");
+      expect(readStartState(paths).originalRoster).toEqual(["codex"]);
       expect(disconnected).toBe(true);
       expect(currentRunner(product.coordRoot, 1)?.token).toBe(child!.row.token);
       disconnected = false;
@@ -4285,6 +4316,99 @@ describe("CLI — install, doctor, and the hook bridge", () => {
       expect(host).toHaveBeenCalledTimes(1);
       expect(open).not.toHaveBeenCalled();
     } finally { child?.release(); vi.unstubAllEnvs(); }
+  });
+
+  it("resolves saved remotes without desktop HOME stripping and rejects missing or invalid short forms before SSH", async () => {
+    const product = registeredWorkspace();
+    const sandbox = mkdtempSync(join(tmpdir(), "coord-remote-saved-"));
+    roots.push(sandbox);
+    const bin = join(sandbox, "bin");
+    const logPath = join(sandbox, "ssh.log");
+    const desktopHome = join(sandbox, "home");
+    mkdirSync(bin);
+    mkdirSync(desktopHome);
+    writeFileSync(join(bin, "ssh"), `#!/bin/bash
+echo "$*" >>${JSON.stringify(logPath)}
+case " $* " in
+  *" -M "*|*" -O "*) exit 0 ;;
+esac
+echo "coord-remote-started" >&2
+echo "stopped" >&2
+exit 1
+`, { mode: 0o755 });
+    const run = async (argv: string[], cwd = product.productRoot) => {
+      const stderr: string[] = [];
+      const code = await runCli(argv, {
+        io: {
+          cwd,
+          env: { ...process.env, HOME: desktopHome, PATH: `${bin}:/usr/bin:/bin` },
+          stdout: () => undefined,
+          stderr: (s) => stderr.push(s)
+        }
+      });
+      return { code, stderr: stderr.join("") };
+    };
+
+    const absoluteRepo = join(desktopHome, "srv-app");
+    product.save(coordinatorConfigSchema.parse({
+      ...readConfig(product.configPath),
+      remotes: [
+        { name: "aws", host: "my-server", repository: absoluteRepo },
+        { name: "tilde", host: "tilde-server", repository: "~/work/app" }
+      ]
+    }));
+
+    const found = await run(["remote", "aws", "42", "--agents", "codex"]);
+    expect(found.code).toBe(1);
+    const logged = readFileSync(logPath, "utf8");
+    expect(logged).toContain("my-server");
+    const match = /coord remote-host ([\w-]+)(?: ([\w-]+))?/.exec(logged);
+    expect(match).not.toBeNull();
+    expect(remoteRequest(match!.slice(1).filter((v): v is string => v !== undefined))).toEqual({
+      key: "42",
+      product: absoluteRepo,
+      agents: "codex"
+    });
+
+    const viaProduct = await run(["remote", "tilde", "42", "--product", product.productRoot], sandbox);
+    expect(viaProduct.code).toBe(1);
+    const tildeLine = readFileSync(logPath, "utf8").split("\n").find((line) => line.includes("tilde-server") && line.includes("remote-host"));
+    expect(tildeLine).toBeDefined();
+    const tildeMatch = /coord remote-host ([\w-]+)(?: ([\w-]+))?/.exec(tildeLine!);
+    expect(remoteRequest(tildeMatch!.slice(1).filter((v): v is string => v !== undefined))).toEqual({
+      key: "42",
+      product: "work/app"
+    });
+
+    const logBeforeErrors = readFileSync(logPath, "utf8");
+    const unknown = await run(["remote", "other", "42"]);
+    expect(unknown.code).toBe(2);
+    expect(unknown.stderr).toContain('remote "other" is not configured.');
+
+    const manualAgents = await run(["remote", "aws", "manual", "--agents", "claude"]);
+    expect(manualAgents.code).toBe(2);
+    expect(manualAgents.stderr).toContain("--agents cannot be used with manual.");
+
+    const missingAgents = await run(["remote", "aws", "42", "--agents"]);
+    expect(missingAgents.code).toBe(2);
+    expect(missingAgents.stderr).toContain("Option --agents requires a value.");
+
+    const missingProduct = await run(["remote", "aws", "42", "--product"]);
+    expect(missingProduct.code).toBe(2);
+    expect(missingProduct.stderr).toContain("Option --product requires a value.");
+
+    const outside = await run(["remote", "aws", "42"], sandbox);
+    expect(outside.code).toBe(2);
+    expect(outside.stderr).toContain("not a Git worktree");
+    expect(outside.stderr).toContain("Usage: coord remote <ssh-host> <issue|manual> <repository>");
+
+    product.save(coordinatorConfigSchema.parse({ ...readConfig(product.configPath), remotes: [] }));
+    const empty = await run(["remote", "aws", "42"]);
+    expect(empty.code).toBe(2);
+    expect(empty.stderr).toContain('No remotes are configured, so "aws" needs an SSH host and a repository.');
+    expect(empty.stderr).toContain("Usage: coord remote <ssh-host> <issue|manual> <repository>");
+
+    expect(readFileSync(logPath, "utf8")).toBe(logBeforeErrors);
   });
 
   it("infers owner and registered clone context while retaining the frozen mailbox", async () => {
