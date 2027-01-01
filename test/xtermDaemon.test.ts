@@ -16,6 +16,7 @@ import * as runners from "../src/coordinatorRunner.js";
 import { projectOwner } from "../src/ownerAttention.js";
 import * as issueReport from "../src/issueReport.js";
 import { fixture } from "./support/runLoopFixture.js";
+import { CLEANUP_TIMEOUT, stopTmuxServers, tmuxServers } from "./support/tmuxServers.js";
 import { ownerPaneFacts, runTmux, scopedCopyCommand, TmuxController, type TmuxRunner } from "../src/tmux.js";
 import { appearance, probePty, serve } from "../src/xtermDaemon.js";
 import * as ownerUi from "../src/xtermOwnerUi.js";
@@ -29,7 +30,10 @@ const runtime = () => {
   mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
   return root;
 };
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(async () => {
+  await stopTmuxServers();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+}, CLEANUP_TIMEOUT);
 const settings = resolveOwnerUi({ kind: "xterm", fontSize: 17, fontFamily: "SF Mono" });
 const agents = ["codex", "claude"].map(id => ({ id, root: "/", launcher: "foo", delivery: "both" as const }));
 const primary = { session: "coord-manual-test", id: "$0", socket: "/tmp/test", created: "1", server: "2" };
@@ -1163,7 +1167,8 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
   if (await probePty(spawn) !== "node-pty ready") return ctx.skip();
   const { root, paths } = fixture({ roster: ["codex", "claude"] });
   mkdirSync(join(root, "owner-ui"), { mode: 0o700 });
-  const runner: TmuxRunner = args => runTmux(["-L", "coord-view-" + process.pid + "-" + key, "-f", "/dev/null", ...args]);
+  const servers = tmuxServers();
+  const runner = servers.runner("main");
   const tmux = new TmuxController(runner, null, null, null, undefined, "test", null, null, "xterm");
   const target = tmux.sessionName(key);
   if ((await runner(["new-session", "-d", "-s", target, "-n", "codex", "cat"])).exitCode) return ctx.skip();
@@ -1181,6 +1186,7 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
     }
     return result;
   });
+  servers.defer(async () => { stop(); await wait(20); });
   try {
     await runner(["new-window", "-t", target, "-n", "claude", "cat"]);
     const { control, redeem, connect } = requests(record);
@@ -1466,16 +1472,18 @@ it.for(scenarios)("preserves the original panes and gates real PTY input (%s)", 
     expect((await detached)[0]).toBe(4001);
     await expect.poll(() => tmux.listIssueSessions("manual")).toEqual([target]);
     expect(await panes()).toBe(afterRestart);
-  } finally { stop(); await wait(20); await runner(["kill-server"]); }
+  } finally { await servers.stop(); }
 });
 
 it.for([true, false])("retires a missing primary (another session remains: %s)", async (other, ctx) => {
   const root = runtime();
-  const runner: TmuxRunner = args => runTmux(["-L", "coord-missing-" + process.pid, "-f", "/dev/null", ...args]);
+  const servers = tmuxServers();
+  const runner = servers.runner("main");
   const tmux = new TmuxController(runner, null, null, null, undefined, "test", null, null, "xterm");
   const target = tmux.sessionName("manual");
   if ((await runner(["new-session", "-d", "-s", target, "-n", "codex", "cat"])).exitCode) return ctx.skip();
   const { record, stop } = await serve(root, fake);
+  servers.defer(async () => { stop(); await wait(20); });
   try {
     const { control, redeem, connect } = requests(record);
     const spec = { ...registration, primary: await tmux.primaryIdentity("manual"), agents: agents.slice(0, 1) };
@@ -1489,5 +1497,5 @@ it.for([true, false])("retires a missing primary (another session remains: %s)",
     expect((await runner(["kill-session", "-t", "=" + target])).exitCode).toBe(0);
     expect((await closed)[0]).toBe(4001);
     expect((await fetch(daemonAddress(record) + path)).status).toBe(403);
-  } finally { stop(); await wait(20); await runner(["kill-server"]); }
+  } finally { await servers.stop(); }
 });

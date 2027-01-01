@@ -302,18 +302,35 @@ your desktop home directory. When `remotes` is empty, the three-argument form is
 required. When `remotes` is non-empty and the given name is absent, `coord`
 reports `remote "<name>" is not configured.`
 
-After publication, the page shows the pull request and updates as hooks and
-cleanup finish. If the coordinator stopped, repeating `coord remote` resumes
-unfinished hooks, retries a missing final review comment and completes pending
-cleanup before returning the report. Completed hooks and recorded clone resets
-are skipped. If another issue holds the clones, reopen the report after that
-run stops to resume cleanup. The report lists failed hooks and refused resets.
+Keep the desktop command running while viewing. It stays open while the run is
+paused, on hold or waiting for your answer. After a network drop it reconnects
+and checks the original run, even if it ended while you were offline. Ctrl-C
+closes only the tunnel. Run the command again to reopen a live page. When the
+new page connects, the earlier one loses control. If the local port is busy,
+close the old tunnel or the program using that port and retry.
 
-Keep the desktop command running while viewing. It reconnects after a network
-drop. Ctrl-C in the desktop command closes only the tunnel. Run the command
-again to reopen the page. When the new page connects, the earlier one loses
-control. If the local port is busy, close the old tunnel or the program using
-that port and retry.
+After publication, the page updates as hooks and cleanup finish. Once the run
+ends and the server finishes working, the desktop closes the tunnel, prints the
+outcome and any pull request link, and returns to the shell. It lists failed
+hooks and refused clone resets. You cannot reload the finished page through a
+closed tunnel. An older server without outcome reporting keeps the tunnel open
+until you press Ctrl-C.
+
+| Exit code | What happened |
+| --- | --- |
+| 0 | The issue completed cleanly or manual mode was detached. Check the output of `coord detach manual` for any refused resets. |
+| 1 or 2 | Connection, startup or command error. |
+| 3 | The issue completed but publication, review reporting, a hook or cleanup needs attention. Cleanup may have stopped partway. |
+| 4 | The issue was abandoned, detached, replaced or removed. |
+| 129, 130 or 143 | SIGHUP, Ctrl-C or SIGTERM interrupted the command before it learned the outcome. |
+
+If cleanup stopped, run `coord 42` on the server (use your issue number) or
+repeat `coord remote`. If another issue holds the clones, wait until it stops.
+This resumes unfinished hooks, retries a missing final review comment and
+completes pending cleanup. Completed hooks and recorded clone resets are
+skipped. For an already finished run the desktop prints the result directly
+without opening a new page. Ctrl-C during the brief final page refresh skips
+the delay and preserves the result.
 
 Both ends listen on `127.0.0.1`. The browser opens a private file containing a
 single-use link. Never share the page, publish the port or open a firewall

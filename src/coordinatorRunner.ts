@@ -71,7 +71,9 @@ const records = (root: string, issue: number | null) => {
   const dir = coordinatorDirectory(root);
   assertNoSymlink(root, dir);
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap(name => {
+  // Numbered claims sort before "all". A waiter and the caller it blocked
+  // must both see the issue's own claim during workspace-wide recovery.
+  return readdirSync(dir).sort().flatMap(name => {
     const match = /^(all|\d+)-([a-f0-9-]{36})\.json$/.exec(name);
     if (!match || (issue !== null && match[1] !== "all" && match[1] !== String(issue))) return [];
     const file = containedPath(dir, name);
@@ -134,11 +136,11 @@ export function claimRunner(root: string, issue: number | null, purpose: Purpose
 }
 
 /**
- * Hold an issue while attach relaunches its agents. This can sit beside the
- * issue's own coordinator, which may stop before the launch is finished.
+ * Keep the issue claimed while its sessions change, even if the coordinator
+ * exits partway through an attach, detach or abandon.
  */
-export function claimAttach(root: string, issue: number) {
-  return publishClaim(root, issue, "attach", { besideCoordinator: true });
+export function claimSessionChange(root: string, issue: number, purpose: "attach" | "detach") {
+  return publishClaim(root, issue, purpose, { besideCoordinator: true });
 }
 
 // Publish before scanning. Every pair of overlapping contenders sees at least
