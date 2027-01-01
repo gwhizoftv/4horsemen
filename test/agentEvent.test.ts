@@ -1,4 +1,4 @@
-import { readFileSync, statSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 /** One case keeps a real clone; the rest are about what an event does once its clone is known. */
-const runtimeFixture = (agent: "codex" | "claude" | "cursor" | "antigravity", repository = false) => {
+const runtimeFixture = (agent: "codex" | "claude" | "cursor" | "antigravity" | "copilot", repository = false) => {
   const root = mkdtempSync(join(tmpdir(), "coord-agent-event-"));
   roots.push(root);
   const clone = join(root, "clone");
@@ -300,6 +300,88 @@ describe("vendor lifecycle event normalization", () => {
     }
     expect(normalizeAgentEvent("antigravity", { conversationId: "agy-1", fullyIdle: false }, "Stop"))
       .toEqual({ kind: "stopped", eventName: "Stop", sessionId: "agy-1" });
+  });
+
+  it("normalizes Copilot camelCase lifecycle events, permissionRequest display events, failure classes, and session replacement", () => {
+    expect(normalizeAgentEvent("copilot", { sessionId: "cop-1" }, "sessionStart"))
+      .toEqual({ kind: "session-start", eventName: "sessionStart", sessionId: "cop-1" });
+    expect(normalizeAgentEvent("copilot", { sessionId: "cop-1" }, "sessionEnd"))
+      .toEqual({ kind: "session-end", eventName: "sessionEnd", sessionId: "cop-1" });
+    expect(normalizeAgentEvent("copilot", { sessionId: "cop-1", prompt }, "userPromptSubmitted"))
+      .toMatchObject({ kind: "prompt-submitted", eventName: "userPromptSubmitted", sessionId: "cop-1", actionId, actionDigest: digest });
+    expect(normalizeAgentEvent("copilot", { sessionId: "cop-1" }, "preToolUse"))
+      .toEqual({ kind: "tool-start", eventName: "preToolUse", sessionId: "cop-1" });
+    expect(normalizeAgentEvent("copilot", { sessionId: "cop-1" }, "postToolUse"))
+      .toEqual({ kind: "tool-activity", eventName: "postToolUse", sessionId: "cop-1" });
+    expect(normalizeAgentEvent("copilot", { sessionId: "cop-1" }, "agentStop"))
+      .toEqual({ kind: "stopped", eventName: "agentStop", sessionId: "cop-1" });
+    expect(normalizeAgentEvent("copilot", { sessionId: "cop-1", error: { name: "RateLimitError", message: "You've hit your session rate limit." } }, "errorOccurred"))
+      .toMatchObject({
+        kind: "failed",
+        eventName: "errorOccurred",
+        sessionId: "cop-1",
+        failure: { vendor: "copilot", error: "RateLimitError", errorDetails: "You've hit your session rate limit." }
+      });
+
+    const { clone, paths } = runtimeFixture("copilot");
+    orderAgentAction(paths, "copilot", actionId, digest);
+    markActionInjected(paths, "copilot", actionId, digest);
+    handleAgentEvent({
+      vendor: "copilot",
+      clone,
+      environmentIssue: "86",
+      explicitEvent: "sessionStart",
+      raw: { sessionId: "cop-s1" },
+      now: "2026-09-22T12:00:00.000Z"
+    });
+    handleAgentEvent({
+      vendor: "copilot",
+      clone,
+      environmentIssue: "86",
+      explicitEvent: "userPromptSubmitted",
+      raw: { sessionId: "cop-s1", prompt: `Read and execute coordinator action ${actionId} digest ${digest} at ${paths.issueRoot}/agents/copilot/action.md` },
+      now: "2026-09-22T12:00:05.000Z"
+    });
+    const perm = handleAgentEvent({
+      vendor: "copilot",
+      clone,
+      environmentIssue: "86",
+      explicitEvent: "permissionRequest",
+      raw: { sessionId: "cop-s1" },
+      now: "2026-09-22T12:00:10.000Z"
+    });
+    expect(perm.observed).toBe(true);
+    expect(existsSync(join(paths.issueRoot, "agents/copilot/owner-observation.json"))).toBe(true);
+
+    // Failure classification for errorOccurred.
+    handleAgentEvent({
+      vendor: "copilot",
+      clone,
+      environmentIssue: "86",
+      explicitEvent: "errorOccurred",
+      raw: { sessionId: "cop-s1", error: { message: "Plan: 100% used" } },
+      now: "2026-09-22T12:00:15.000Z"
+    });
+    expect(readAgentLifecycle(paths).agents.copilot!.lastFailure?.evidence).toMatchObject({
+      vendor: "copilot",
+      failureClass: "usage-window",
+      classConfidence: "reported"
+    });
+
+    // Kill/relaunch session replacement resets action to ordered and freshSession=true.
+    handleAgentEvent({
+      vendor: "copilot",
+      clone,
+      environmentIssue: "86",
+      explicitEvent: "sessionStart",
+      raw: { sessionId: "cop-s2" },
+      now: "2026-09-22T12:01:00.000Z"
+    });
+    expect(readAgentLifecycle(paths).agents.copilot).toMatchObject({
+      sessionId: "cop-s2",
+      freshSession: true,
+      action: { actionId, delivery: "ordered" }
+    });
   });
 
   it("never journals tool hooks, which only count as watchdog activity", () => {

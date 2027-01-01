@@ -113,7 +113,8 @@ The default is all five agents (Codex, Claude, Grok, Antigravity and Muse)
 and your own clone. The first listed agent is the one `--profile solo` runs.
 Onboarding creates the agent clones, proposes checks for the product, and runs
 `coord doctor`. Install all five harnesses, or name exactly the agents you have
-with `--agents`; this is a one-agent start:
+with `--agents` (including opt-in participants such as `opencode` and
+[GitHub Copilot CLI (`copilot`)](docs/setup-workspace.md#github-copilot-cli)); this is a one-agent start:
 
 ```sh
 coord onboard /path/to/app --agents codex --profile solo
