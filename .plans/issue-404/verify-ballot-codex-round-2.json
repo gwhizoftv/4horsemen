@@ -1,0 +1,21 @@
+{
+  "actionId": "1b04d9ef-028c-46d2-bfbd-fe3c54d2d451",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "d3a1fb0d4804ee88457fb1a49931ec5f084dd30426084d346d749a60efb4af3a",
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "protocolVersion": 2,
+  "rationale": "The other requested changes are addressed, but the revised directory record can still match a nonempty replacement when Linux reuses an inode within the recorded second, allowing uninstall to delete owner files.",
+  "requiredChanges": [
+    "[verification-1:codex#1] and [ballot:codex#7] remain open for Linux. Lines 156–175, 193–199 and 410–440 allow reuse and deletion by inode and whole-second creation time, falling back to inode alone. The plan acknowledges inode reuse. If the original and replacement directories in case 10 get the same inode 120 ms and 920 ms into one second, both records are identical and uninstall can delete the owner's sentinel. Require matching evidence specific to that creation at launch, wrapper reuse and uninstall, including when birth time is missing or coarse. A per-creation value checked against the protected record is one option. Refresh only for missing or verified empty private scratch and preserve unverifiable nonempty replacements. Add a deterministic check for reused inode and identical or unavailable birth seconds without relying on the host allocator or sleeps."
+  ],
+  "responseSha256": "d54cab54ca68a13ab268153c81462cc67e014b5121deb00d458589b78ab952ae",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "4e5bb7a948a566d909117f7adf31e5344ac91322",
+    "path": ".plans/issue-404/plan.md"
+  },
+  "round": 2
+}

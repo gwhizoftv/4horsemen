@@ -1,0 +1,19 @@
+{
+  "actionId": "40c3f2e4-2097-4349-bb60-04dcf67556e9",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "d3a1fb0d4804ee88457fb1a49931ec5f084dd30426084d346d749a60efb4af3a",
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "protocolVersion": 2,
+  "rationale": "Claude's second revision fully addresses all six round-1 verification requirements—binding .coord/bin/copilot-tmp by inode and creation time with wrapper-grade trust checks, reporting sign-in and model remedies on early saved-config errors across flat and nested layouts, exercising real unreachable-provider blocking, isolating both HOME and COPILOT_HOME when home is null, and specifying explicit subprocess deadlines and positive sandbox preflight evidence—while preserving all prior dispositions and a clean file map.",
+  "requiredChanges": [],
+  "responseSha256": "fec25b0670fddc35499e93ce9b0ad9da76bd1a0e2f430f0f10637cadf570e874",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "4e5bb7a948a566d909117f7adf31e5344ac91322",
+    "path": ".plans/issue-404/plan.md"
+  },
+  "round": 2
+}
