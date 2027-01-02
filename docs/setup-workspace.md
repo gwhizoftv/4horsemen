@@ -828,13 +828,29 @@ coord onboard /path/to/app --agents codex,claude,copilot
   wrapper (leaving `gh auth` untouched), and `COPILOT_DISABLE_LOGIN_SHELL_ENV=1`
   prevents Copilot's login-shell capture from clobbering `.coord/bin` on `PATH`
   or re-injecting repo tokens.
-- **Concrete frozen model:** Before starting an issue with Copilot, configure a
-  concrete model id (never `"auto"` and never omitted) in workspace
-  `config.json` (`agents[].model`), `COPILOT_MODEL`, or `$COPILOT_HOME/settings.json`
-  (`model`). Pick a model from Copilot's `/model` list that differs from your
-  other agents. Coordination freezes that model in `start.json` and passes it
-  literally with `--model <id>` on initial launch and dead-pane repair even if
-  `config.json` or `$COPILOT_HOME/settings.json` changes later.
+- **Account and model access.** When you include Copilot, `coord onboard`
+  asks the installed CLI for its sign-in status and account model list without
+  sending a prompt. It ignores repository tokens and `gh` sign-in. If the check
+  fails, run `copilot login` (or replace an expired `COPILOT_GITHUB_TOKEN`)
+  and rerun the onboarding command. Check the reported model as well.
+  Installation may have created a clone, but coord withholds registration and
+  the success message while a required check is unresolved.
+- **Model selection.** The first configured value wins in this order.
+  1. The Copilot entry's `agents[].model` in workspace `config.json`.
+  2. `COPILOT_MODEL`.
+  3. `model` in `$COPILOT_HOME/settings.json` (normally `~/.copilot/settings.json`).
+
+  If all three are unset, coord saves `mai-code-2` in the workspace only
+  after verifying access. It prints the model and its source, preserves
+  explicit choices on re-onboarding and leaves Copilot's settings alone.
+  Choose a concrete ID from `/model`. A model must appear in the account list
+  with enabled or absent policy. Enable a disabled or unconfigured model or
+  choose another. Fix invalid settings or `auto` at the source. Issue start
+  freezes the ID in `start.json` for the first launch and every relaunch.
+- **Custom providers.** Copilot's account list cannot verify a model served by
+  `COPILOT_PROVIDER_BASE_URL`, even on loopback. Onboarding blocks until you
+  unset the provider variables and rerun `coord onboard` with GitHub Copilot.
+  Existing workspaces can still start issues without this online check.
 - **Version recording without self-update:** `start-copilot.sh` sets
   `COPILOT_AUTO_UPDATE=false` and passes `--no-auto-update`. Fresh issue start
   records `copilot --version` into `start.agentVersions` without running
@@ -865,6 +881,20 @@ coord onboard /path/to/app --agents codex,claude,copilot
   read-only fallback without changing default `coord next` output. Manual mode
   keeps Copilot's default interactive prompts without issue grants or
   `COPILOT_BASH_PATH`.
+- **Temporary files.** Shell commands use a private `TMPDIR` under the real
+  path of `/tmp`, outside Git worktrees, the coordinator runtime and completion
+  mailboxes. Coord derives `coord-copilot-<uid>-<hash>` from the user and clone.
+  If the system clears it, the next command can recreate it. Keep the
+  `.coord-owner` link and the protected `.coord/bin/copilot-tmp` record.
+  Uninstall and deselection remove matching scratch data. When ownership
+  cannot be verified, move the reported files aside and relaunch with
+  `coord attach`. Relaunch open sessions after upgrading the wrapper.
+- **Process identification.** Doctor and launch compare the coordinator's
+  command, process group and start time inside and outside the sandbox.
+  macOS needs `/usr/bin/perl` with access to the kernel's process information.
+  Linux needs `bwrap` with readable `/proc` entries and the kernel boot ID.
+  Correct missing host capabilities and retry `coord doctor`. Independent
+  coordinator verification continues to run outside the agent sandbox.
 - **Hook exclusivity & preflight:** Coord installs native Copilot hooks
   (`sessionStart`, `sessionEnd`, `userPromptSubmitted`, `preToolUse`,
   `postToolUse`, `agentStop`, `errorOccurred`, `permissionRequest`) into
@@ -891,7 +921,7 @@ coord onboard /path/to/app --agents codex,claude,copilot
 | Host | Copilot CLI version | Containment & sandbox | Delivery & recovery | Notes |
 | --- | --- | --- | --- | --- |
 | Ubuntu 24.04 | `GitHub Copilot CLI 1.0.129.` | `bwrap` (`--ro-bind / /`) + `preToolUse` + `.coord/bin/git` verified in isolated tests | Pending live owner consensus run | `unshare --user` blocked by stock AppArmor (`restrict_unprivileged_userns=1`), so `bwrap` is used instead of Copilot's built-in MXC `--sandbox` |
-| macOS | Pending live owner run | `/usr/bin/sandbox-exec` + `preToolUse` + `.coord/bin/git` | Pending live owner consensus run | Record tested version and results after live acceptance run |
+| macOS | `1.0.129` signed out | Seatbelt tests verified runner claims, hook identity and external `TMPDIR` in `copilot-bash` | Pending live owner consensus run | Signed-in model list and access to `mai-code-2` pending owner verification |
 
 ### Grok Build
 

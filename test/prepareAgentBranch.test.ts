@@ -76,6 +76,24 @@ const copyClone = (source: ReturnType<typeof seedClone>, name: string) => {
   return { ...source, clone };
 };
 
+it("skips plain subfolders without switching or cleaning the enclosing repository", () => {
+  const { clone, baseline } = seedLocalClone();
+  const root = join(clone, "plain");
+  mkdirSync(root);
+  git(clone, "checkout", "-qb", "owner/work");
+  const head = headOf(clone);
+  writeFileSync(join(clone, "AGENTS.md"), "owner edit");
+  writeFileSync(join(root, "notes"), "untracked");
+  const input = { agents: [{ id: "copilot", root }], baseBranch: "main", issue: 9, branchTemplate: "issue-{issue}/{agent}" };
+  expect(prepareAgentIssueBranches({ ...input, baselineSha: baseline })[0]?.action).toBe("skipped-missing");
+  expect(makeAgentClonesBaseReady({ ...input, discardPolicy: "force-wipe" })[0]?.action).toBe("skipped-missing");
+  expect(makeManualClonesBaseReady(input)[0]?.action).toBe("skipped-missing");
+  expect(headOf(clone)).toBe(head);
+  expect(branchOf(clone)).toBe("owner/work");
+  expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("owner edit");
+  expect(readFileSync(join(root, "notes"), "utf8")).toBe("untracked");
+});
+
 describe("prepareAgentIssueBranches", () => {
   it("rejoins its exact issue branch without touching local commits, index, worktree or untracked work", () => {
     const { clone, baseline } = seedLocalClone();

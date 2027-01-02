@@ -40,6 +40,7 @@ import {
   clearCloneIdentity,
   isUneditedCopilotLauncher,
   removeCopilotBashWrapper,
+  removeCopilotTemp,
   removeCopilotMacSandboxProfile,
   removeGhWrapper,
   removeGitWrapper,
@@ -87,7 +88,7 @@ import {
   selectWorkspaceLocation,
   type WorkspaceLocation
 } from "./workspace.js";
-import { doctor, type DoctorReport } from "./doctor.js";
+import { doctor, finding, type DoctorFinding, type DoctorReport } from "./doctor.js";
 import { defaultTerminalBackend, type TerminalBackend } from "./terminal.js";
 import {
   removeAgentLifecycleHooks,
@@ -117,6 +118,7 @@ type ReviewedInstall = {
 };
 
 export type InstallOptions = {
+  copilotTempBase?: string;
   installRoot: string;
   productRoot: string;
   coordRoot: string;
@@ -306,8 +308,16 @@ const resolveAgentSeats = (input: {
   return seat;
 });
 
-export const readPreviousConfig = (configPath: string): CoordinatorConfig | null =>
-  existsSync(configPath) ? readConfig(configPath) : null;
+export class SavedConfigError extends Error {
+  constructor(readonly configPath: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+export const readPreviousConfig = (configPath: string): CoordinatorConfig | null => {
+  try { return existsSync(configPath) ? readConfig(configPath) : null; }
+  catch (error) { throw new SavedConfigError(configPath, error); }
+};
 
 const requireWorktree = (path: string, description: string): string => {
   const root = worktreeRoot(path);
@@ -699,6 +709,9 @@ export const install = (options: InstallOptions): InstallResult => {
           const kept: string[] = [];
           unwireAgentClone({
             agent: removedCopilot,
+            coordRoot: options.coordRoot,
+            completesRoot,
+            copilotTempBase: options.copilotTempBase,
             clone: removedClone,
             deleteClones: false,
             dryRun: options.dryRun,
@@ -778,6 +791,7 @@ export const install = (options: InstallOptions): InstallResult => {
 // ------------------------------------------------------------- uninstall ----
 
 export type UninstallOptions = {
+  copilotTempBase?: string;
   terminalBackend?: Pick<TerminalBackend, "detachAllOwnerUiSync">;
   productRoot?: string;
   coordRoot: string;
@@ -870,6 +884,9 @@ export const uninstall = (options: UninstallOptions): UninstallResult => {
 
 /** Remove only coord-added wiring from one agent clone, preserving owner edits and the clone itself. */
 const unwireAgentClone = (input: {
+  copilotTempBase?: string;
+  coordRoot: string;
+  completesRoot: string;
   agent: CoordinatorConfig["agents"][number];
   clone: string;
   deleteClones: boolean;
@@ -881,6 +898,11 @@ const unwireAgentClone = (input: {
   kept: string[];
 }): void => {
   const { agent, clone, deleteClones, dryRun, effects, tracked, kept } = input;
+  if (agent.id === "copilot") {
+    const retained = removeCopilotTemp({ clone, coordRoot: input.coordRoot, completesRoot: input.completesRoot },
+      effects, tracked, input.copilotTempBase);
+    if (retained) kept.push(retained);
+  }
   if (!deleteClones) {
     const hooks = removeAgentLifecycleHooks({ clone, agent: agent.id, options: effects, tracked });
     const tee = agent.id === "claude" && !hooks.tracked ? removeClaudeStatusLine({ clone, options: effects, tracked }) : null;
@@ -1007,6 +1029,9 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
     if (!existsSync(clone)) continue;
     unwireAgentClone({
       agent,
+      coordRoot,
+      completesRoot: config.completesRoot ?? stamp?.completesRoot ?? defaultCompletesRoot(coordRoot),
+      copilotTempBase: options.copilotTempBase,
       clone,
       deleteClones: options.deleteClones,
       dryRun: options.dryRun,
@@ -1131,6 +1156,8 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
 export const DEFAULT_AGENTS = ["codex", "claude", "grok", "antigravity", "muse"] as const;
 
 export type OnboardOptions = {
+  copilotTempBase?: string;
+  copilotFindings?: DoctorFinding[];
   installRoot: string;
   productRoot: string;
   ownerUi?: OwnerUiKind;
@@ -1195,6 +1222,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
   // one instead of silently re-pointing the owner and clones at a new default.
   const coordRoot = resolve(options.coordRoot ?? registeredCoordRoot(productRoot) ?? join(parent, "coord-runtime"));
   const installed = install({
+    copilotTempBase: options.copilotTempBase,
     installRoot: options.installRoot,
     productRoot,
     ...(options.baseBranch === undefined ? {} : { baseBranch: options.baseBranch }),
@@ -1222,6 +1250,9 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
   });
   const report = doctor({
+    copilotFindings: options.copilotFindings ?? [
+      finding("toolchain", "copilot", "Copilot access was not checked.", "Run coord onboard to verify sign-in and model access.")
+    ],
     coordRoot, productRoot, home: options.home,
     ...(options.env === undefined ? {} : { env: options.env }),
     terminalProfileHost: options.terminalProfiles === false ? null : options.terminalProfileHost

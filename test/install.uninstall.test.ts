@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, symlinkSync, readlinkSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { assertInstallDeletionAllowed, install } from "../src/install.js";
-import { workspaceTerminalGroup } from "../src/paths.js";
+import { prepareCopilotTemp } from "../src/setupWorkspace.js";
+import { defaultCompletesRoot, workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { removeDependencyReceipt } from "../src/dependencyInstall.js";
 import { DEFAULT_CLONE_IGNORES, writeManagedIgnoreFile } from "../src/productIgnore.js";
@@ -333,8 +334,20 @@ describe("coord uninstall — scope", () => {
     expect(existsSync(join(copilotClone, ".coord/bin/copilot-bash"))).toBe(true);
     expect(existsSync(join(copilotClone, "start-copilot.sh"))).toBe(true);
 
+    const copilotTempBase = fixture.workspaceRoot;
+    const prepare = () => prepareCopilotTemp({ clone: copilotClone, coordRoot: fixture.coordRoot,
+      completesRoot: defaultCompletesRoot(fixture.coordRoot) }, copilotTempBase);
+    const tmp = prepare();
+    const record = join(copilotClone, ".coord/bin/copilot-tmp");
+    const marker = join(tmp, ".coord-owner");
+    const ownerFile = join(tmp, "owner");
+    writeFileSync(ownerFile, "scratch");
+    uninstallOnce(fixture, { home, env, copilotTempBase, dryRun: true });
+    expect(readFileSync(ownerFile, "utf8")).toBe("scratch");
+
     // Re-install omitting both codex and copilot: only copilot is unwired; codex stays wired.
     install({
+      copilotTempBase,
       home,
       env,
       installRoot: repoRoot,
@@ -350,6 +363,8 @@ describe("coord uninstall — scope", () => {
       log: silence().log
     });
 
+    expect(existsSync(tmp)).toBe(false);
+    expect(existsSync(record)).toBe(false);
     expect(existsSync(copilotClone)).toBe(true);
     expect(readFileSync(join(copilotClone, "owner-note.txt"), "utf8")).toBe("keep me\n");
     expect(existsSync(join(copilotClone, "start-copilot.sh"))).toBe(false);
@@ -450,7 +465,37 @@ describe("coord uninstall — scope", () => {
     writeFileSync(join(otherCopilotHome, "config.json"), `${JSON.stringify({ trustedFolders: [copilotClone] }, null, 2)}\n`);
     writeFileSync(join(copilotClone, ".coord/bin/gh"), "#!/bin/sh\necho owner-custom\n", { mode: 0o755 });
 
-    const uninstalled = uninstallOnce(fixture, { home, env: { ...process.env, COPILOT_HOME: otherCopilotHome } });
+    expect(prepare()).toBe(tmp);
+    const refused = (path: string) => {
+      expect(prepare).toThrow(path);
+      const preview = uninstallOnce(fixture, { home, env, dryRun: true, copilotTempBase });
+      expect(preview.kept.join("\n")).toContain(path);
+      expect(readFileSync(ownerFile, "utf8")).toBe("keep");
+    };
+    // A replacement at exactly the same path, inode and birth time.
+    rmSync(marker);
+    writeFileSync(ownerFile, "keep");
+    refused(tmp);
+    symlinkSync("a".repeat(32), marker);
+    refused(tmp);
+    rmSync(record);
+    refused(tmp);
+    rmSync(ownerFile);
+    expect(prepare()).toBe(tmp); // Interrupted creation with just the marker.
+    writeFileSync(ownerFile, "keep");
+    const receipt = readFileSync(record);
+    rmSync(record);
+    symlinkSync(ownerFile, record);
+    refused(record);
+    expect(readlinkSync(record)).toBe(ownerFile);
+    rmSync(record);
+    writeFileSync(record, receipt);
+    git(copilotClone, "add", "-f", "--", ".coord/bin/copilot-tmp");
+    expect(prepare).toThrow(record);
+    const uninstalled = uninstallOnce(fixture, { home, copilotTempBase, env: { ...process.env, COPILOT_HOME: otherCopilotHome } });
+    expect(uninstalled.kept.join("\n")).toContain(record);
+    expect(readFileSync(record)).toEqual(receipt);
+    expect(readFileSync(ownerFile, "utf8")).toBe("keep");
     expect(uninstalled.kept.join("\n")).toContain("differs from active");
     expect(uninstalled.kept.join("\n")).toContain(".coord/bin/gh");
     expect(uninstalled.kept.join("\n")).toContain("start-copilot.sh");

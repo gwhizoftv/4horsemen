@@ -77,7 +77,7 @@ export type DoctorReport = {
   exitCode: number;
 };
 
-const finding = (
+export const finding = (
   klass: DoctorClass,
   subject: string,
   message: string,
@@ -539,6 +539,7 @@ const checkDeclarations = (config: CoordinatorConfig, configPath: string, cwd: s
 };
 
 export type DoctorOptions = {
+  copilotFindings?: DoctorFinding[];
   env?: NodeJS.ProcessEnv;
   coordRoot: string;
   ownerUi?: "xterm";
@@ -655,7 +656,9 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
           "Install GitHub Copilot CLI (https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli), then run `copilot login`."
         )
       );
-    } else if (effectiveHome !== null) {
+    }
+    if (options.copilotFindings !== undefined) copilotFindings.push(...options.copilotFindings);
+    else if (hasCopilotCli && effectiveHome !== null) {
       const auth = inspectCopilotAuth(effectiveHome, env);
       if (auth.status === "missing" || auth.status === "stale") {
         copilotFindings.push(
@@ -681,8 +684,8 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
           "copilot",
           error instanceof Error ? error.message : String(error),
           process.platform === "darwin"
-            ? "Ensure /usr/bin/sandbox-exec is available and permitted on this macOS host."
-            : "Install bubblewrap (bwrap) and verify `bwrap --ro-bind / / --dev /dev --proc /proc -- /bin/true` succeeds."
+            ? "Check /usr/bin/sandbox-exec, /usr/bin/perl and Seatbelt process access, then retry coord doctor."
+            : "Verify bubblewrap (bwrap) can mount /proc and read process information and the boot ID, then retry coord doctor."
         )
       );
     }

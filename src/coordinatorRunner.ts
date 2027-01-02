@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { execFile, spawnSync, type ExecFileException } from "node:child_process";
-import { promisify } from "node:util";
+import { processCommand as command, observeCommand } from "./processIdentity.js";
 import {
   appendFileSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync,
   rmSync, rmdirSync, writeFileSync
@@ -18,17 +17,6 @@ type Purpose = "start" | "coordinator" | "attach" | "wipe" | "detach" | "uninsta
 export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
 };
-// macOS ps escapes non-ASCII arguments differently across caller locales.
-const psArgs = (pid: number) => ["-ww", "-o", "command=", "-p", String(pid)];
-const psOptions = () => ({ env: { ...process.env, LC_ALL: "C" }, encoding: "utf8" as const, timeout: 2000 });
-// An unavailable probe (null) cannot disprove ownership. A completed ps
-// with no matching process ("") can, even when kill(0) returned EPERM.
-const command = (pid: number) => {
-  const result = spawnSync("ps", psArgs(pid), psOptions());
-  if (result.error || result.status === null) return null;
-  return result.status === 0 ? result.stdout.trim() : "";
-};
-
 function pidPresent(record: RunnerRecord) {
   try { process.kill(record.pid, 0); }
   catch (error) {
@@ -46,14 +34,9 @@ export function liveRunner(record: RunnerRecord) {
 
 // Only observers may reuse an identity check. Claims and signals always
 // check immediately. Keep the cache local to one wait on one runner.
-const inspect = promisify(execFile);
 async function inspectRunner(record: RunnerRecord) {
   if (!pidPresent(record)) return false;
-  const current = await inspect("ps", psArgs(record.pid), psOptions()).then(
-    r => r.stdout.trim(),
-    (error: ExecFileException) =>
-      typeof error.code === "number" && !error.killed ? "" : null
-  );
+  const current = await observeCommand(record.pid);
   return (current === null || current === record.command) && pidPresent(record);
 }
 
@@ -153,7 +136,7 @@ function publishClaim(root: string, issue: number | null, purpose: Purpose,
   const pid = process.pid;
   const temporaryRoot = issue === null && !existsSync(root);
   const cmd = command(pid);
-  if (!cmd) throw new Error("Cannot identify the coordinator process with ps.");
+  if (!cmd) throw new Error("Cannot identify the coordinator process.");
   const until = Date.now() + 5000;
   do {
     const token = randomUUID();

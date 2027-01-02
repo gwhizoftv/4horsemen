@@ -119,8 +119,13 @@ export const localConfigUnset = (clone: string, key: string): void => {
   }
 };
 
-export const isGitWorktree = (path: string): boolean =>
-  git(path, "rev-parse", "--is-inside-work-tree").stdout.trim() === "true";
+/** Branch preparation must never act on a repository above the requested clone. */
+export const isGitWorktree = (path: string): boolean => {
+  const entry = lstatSync(join(path, ".git"), { throwIfNoEntry: false });
+  if (!entry?.isDirectory() && !entry?.isFile()) return false;
+  const root = worktreeRoot(path);
+  return root !== null && realpathSync(root) === realpathSync(path);
+};
 
 export const worktreeRoot = (path: string): string | null => {
   const result = git(path, "rev-parse", "--show-toplevel");

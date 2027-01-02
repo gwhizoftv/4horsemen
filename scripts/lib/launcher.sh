@@ -445,7 +445,7 @@ launcher_copilot_glob_escape() {
 # for automated issues. Fails closed on any verification error.
 launcher_prepare_copilot() {
   local entry plan line saved=()
-  local clone="" coord_root="" completes_root="" workspace_config="" issue_root=""
+  local tmp="" clone="" coord_root="" completes_root="" workspace_config="" issue_root=""
   local agent_dir="" inputs="" worktrees="" responses="" drop="" sandbox_profile="" launcher_path=""
   local allow_shells=() cmd
   coord_copilot_args=()
@@ -478,6 +478,7 @@ launcher_prepare_copilot() {
         manual) ;;
         model=*|effort=*) saved+=("--${line%%=*}" "${line#*=}") ;;
         clone=*) clone="${line#clone=}" ;;
+        tmp=*) tmp="${line#tmp=}" ;;
         coord_root=*) coord_root="${line#coord_root=}" ;;
         completes_root=*) completes_root="${line#completes_root=}" ;;
         workspace_config=*) workspace_config="${line#workspace_config=}" ;;
@@ -507,7 +508,7 @@ launcher_prepare_copilot() {
   unset COORD_COPILOT_RUNTIME COORD_COPILOT_COMPLETE COORD_COPILOT_RESPONSES
 
   if [[ "${COORD_ISSUE:-}" =~ ^[1-9][0-9]*$ && "${COORD_MANUAL:-}" != 1 ]]; then
-    if [[ -z "$coord_model" || -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
+    if [[ -z "$coord_model" || -z "$tmp" || -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
           -z "$issue_root" || -z "$agent_dir" || -z "$inputs" || -z "$worktrees" || -z "$responses" || -z "$drop" ]]; then
       echo "ERROR: Copilot launch preparation returned incomplete issue context for issue $COORD_ISSUE." >&2
       return 1
@@ -521,6 +522,7 @@ launcher_prepare_copilot() {
     fi
     export COPILOT_BASH_PATH="$clone/.coord/bin/copilot-bash"
     export COORD_COPILOT_SANDBOX_CLONE="$clone"
+    export COORD_COPILOT_SANDBOX_TMP="$tmp"
     export COORD_COPILOT_SANDBOX_COORD_ROOT="$coord_root"
     export COORD_COPILOT_SANDBOX_COMPLETES_ROOT="$completes_root"
     export COORD_COPILOT_SANDBOX_WORKSPACE_CONFIG="$workspace_config"
@@ -582,6 +584,7 @@ launcher_prepare_copilot() {
   else
     unset COPILOT_BASH_PATH \
       COORD_COPILOT_SANDBOX_CLONE \
+      COORD_COPILOT_SANDBOX_TMP \
       COORD_COPILOT_SANDBOX_COORD_ROOT \
       COORD_COPILOT_SANDBOX_COMPLETES_ROOT \
       COORD_COPILOT_SANDBOX_WORKSPACE_CONFIG \
@@ -706,6 +709,7 @@ if [[ -n "${COPILOT_HOOK_DEPTH:-}" && -z "${COPILOT_AGENT_SESSION_ID:-}" ]]; the
 fi
 
 clone="${COORD_COPILOT_SANDBOX_CLONE:-}"
+tmp="${COORD_COPILOT_SANDBOX_TMP:-}"
 coord_root="${COORD_COPILOT_SANDBOX_COORD_ROOT:-}"
 completes_root="${COORD_COPILOT_SANDBOX_COMPLETES_ROOT:-}"
 workspace_config="${COORD_COPILOT_SANDBOX_WORKSPACE_CONFIG:-}"
@@ -718,14 +722,66 @@ drop="${COORD_COPILOT_SANDBOX_DROP:-}"
 launcher_path="${COORD_COPILOT_SANDBOX_LAUNCHER:-$clone/start-copilot.sh}"
 sandbox_profile="${COORD_COPILOT_SANDBOX_PROFILE:-}"
 
-if [[ -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
+if [[ -z "$tmp" || -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
       -z "$issue_root" || -z "$agent_dir" || -z "$inputs" || -z "$worktrees" || \
       -z "$responses" || -z "$drop" ]]; then
   echo "coord: Copilot sandbox environment is incomplete; refusing uncontained shell execution." >&2
   exit 126
 fi
 
-mkdir -p "$clone/.coord/tmp" 2>/dev/null || true
+# The child can write scratch contents, never the receipt in .coord/bin.
+# Recreate after /tmp cleaning without adopting a replacement containing files.
+record="$clone/.coord/bin/copilot-tmp"
+marker="$tmp/.coord-owner"
+refuse_tmp() {
+  echo "coord: cannot verify Copilot temporary directory $tmp against $record. Move unrecognized files aside and relaunch." >&2
+  exit 126
+}
+read_record() {
+  [[ -f "$record" && ! -L "$record" && ! -L "$clone/.coord" && ! -L "$clone/.coord/bin" ]] || refuse_tmp
+  {
+    IFS= read -r heading && IFS= read -r recorded && IFS= read -r nonce || refuse_tmp
+    if IFS= read -r extra || [[ -n "$extra" ]]; then refuse_tmp; fi
+  } < "$record" || refuse_tmp
+  [[ "$heading" == coord-copilot-tmp-v1 && "$recorded" == "$tmp" && "$nonce" =~ ^[0-9a-f]{32}$ ]] || refuse_tmp
+}
+read_record
+for root in "$clone" "$coord_root" "$completes_root"; do
+  [[ "$tmp/" != "$root/"* && "$root/" != "$tmp/"* ]] || refuse_tmp
+done
+[[ "$tmp" == /* && "$(cd -P "$(dirname "$tmp")" && pwd -P)/$(basename "$tmp")" == "$tmp" ]] || refuse_tmp
+[[ -d "$tmp" ]] || mkdir -m 700 "$tmp" 2>/dev/null || [[ -d "$tmp" ]] || refuse_tmp
+[[ ! -L "$tmp" && -O "$tmp" && "$(cd -P "$tmp" && pwd -P)" == "$tmp" ]] || refuse_tmp
+[[ "$(LC_ALL=C ls -ld "$tmp")" == drwx------* ]] || refuse_tmp
+read_marker() {
+  value=""
+  if [[ -L "$marker" ]]; then
+    # A sentinel preserves trailing newlines through command substitution.
+    value="$(readlink -n "$marker" && printf .)" || refuse_tmp
+    value="${value%.}"
+    [[ "$value" =~ ^[0-9a-f]{32}$ ]] || refuse_tmp
+  fi
+}
+read_marker
+if [[ "$value" != "$nonce" ]]; then
+  contents="$(LC_ALL=C ls -Ab "$tmp")" || refuse_tmp
+  read_record
+  read_marker
+  if [[ "$value" != "$nonce" ]]; then
+    [[ -z "$contents" || "$contents" == .coord-owner ]] || refuse_tmp
+    if [[ -z "$value" ]]; then
+      [[ ! -e "$marker" ]] || refuse_tmp
+      value="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" || refuse_tmp
+      [[ "$value" =~ ^[0-9a-f]{32}$ ]] || refuse_tmp
+      ln -sn "$value" "$marker" 2>/dev/null || [[ -L "$marker" ]] || refuse_tmp
+      read_marker
+    fi
+    [[ -n "$value" ]] || refuse_tmp
+    read_record
+    staged="$(mktemp "$record.XXXXXXXX")" || refuse_tmp
+    printf '%s\n' coord-copilot-tmp-v1 "$tmp" "$value" > "$staged" && mv -f "$staged" "$record" || refuse_tmp
+  fi
+fi
 
 os_name="$(uname -s)"
 if [[ "$os_name" == Linux ]]; then
@@ -791,7 +847,8 @@ if [[ "$os_name" == Linux ]]; then
   bwrap_args+=(
     --remount-ro "$coord_root"
     --remount-ro "$completes_root"
-    --setenv TMPDIR "$clone/.coord/tmp"
+    --bind "$tmp" "$tmp"
+    --setenv TMPDIR "$tmp"
   )
   exec "$bwrap_bin" "${bwrap_args[@]}" -- "$REAL_BASH" "$@"
 elif [[ "$os_name" == Darwin ]]; then
@@ -799,7 +856,7 @@ elif [[ "$os_name" == Darwin ]]; then
     echo "coord: macOS sandbox-exec or Copilot sandbox profile is unavailable; refusing uncontained shell execution." >&2
     exit 126
   fi
-  exec /usr/bin/sandbox-exec -f "$sandbox_profile" env TMPDIR="$clone/.coord/tmp" "$REAL_BASH" "$@"
+  exec /usr/bin/sandbox-exec -f "$sandbox_profile" env TMPDIR="$tmp" "$REAL_BASH" "$@"
 else
   echo "coord: unsupported platform '$os_name' for Copilot OS shell sandbox; refusing uncontained execution." >&2
   exit 126

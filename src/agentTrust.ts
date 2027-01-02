@@ -61,21 +61,22 @@ const writeCopilotConfigJsonc = (path: string, prefix: string, data: JsonObject)
   }
 };
 
-export const copilotConfiguredModel = (home: string | null | undefined, env: NodeJS.ProcessEnv = process.env): string | null => {
-  const fromEnv = env.COPILOT_MODEL?.trim();
-  if (fromEnv) return fromEnv;
+export const copilotConfiguredModel = (home: string | null | undefined, env: NodeJS.ProcessEnv = process.env) => {
+  const model = env.COPILOT_MODEL?.trim();
+  if (model) return { model, source: "COPILOT_MODEL" };
   if (home === null) return null;
-  const settingsPath = join(agentCopilotHome(resolve(home ?? homedir()), env), "settings.json");
-  if (!existsSync(settingsPath)) return null;
+  const source = join(agentCopilotHome(resolve(home ?? homedir()), env), "settings.json");
   try {
-    const parsed: unknown = JSON.parse(readFileSync(settingsPath, "utf8"));
-    if (isObject(parsed) && typeof parsed.model === "string" && parsed.model.trim() !== "") {
-      return parsed.model.trim();
+    if (!lstatSync(source, { throwIfNoEntry: false })) return null;
+    const parsed: unknown = JSON.parse(readFileSync(source, "utf8"));
+    if (isObject(parsed) && parsed.model === undefined) return null;
+    if (isObject(parsed) && typeof parsed.model === "string") {
+      return parsed.model.trim() ? { model: parsed.model.trim(), source } : null;
     }
   } catch {
-    return null;
+    throw new Error(`Cannot read Copilot model settings from ${source}. Check permissions and JSON.`);
   }
-  return null;
+  throw new Error(`Invalid Copilot settings in ${source}. Use an object with a string model id.`);
 };
 
 export type CopilotAuthStatus =

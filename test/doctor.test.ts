@@ -1,3 +1,4 @@
+import childProcess from "node:child_process";
 import { existsSync, linkSync, mkdirSync, statSync, chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -537,6 +538,25 @@ describe("coord doctor — broken clones and configs", () => {
     expect(withToken.exitCode).toBe(0);
     expect(withToken.findings).toEqual([]);
     expect(withToken.warnings).toEqual([]);
+
+    // /bin/true alone cannot prove that the runner's PID can be identified.
+    const realSpawn = childProcess.spawnSync;
+    let status = 1;
+    const probe = vi.spyOn(childProcess, "spawnSync").mockImplementation(((cmd: string, args: string[], options: object) => {
+      if ([cmd, ...args].includes(process.platform === "darwin" ? "/usr/bin/perl" : "/bin/cat")) {
+        expect(options).toMatchObject({ timeout: 5000 });
+        return { status, stdout: Buffer.alloc(0) };
+      }
+      return realSpawn(cmd, args, options);
+    }) as typeof realSpawn);
+    const check = () => doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home, env: baseEnv }).findings;
+    try {
+      const unavailable = expect.objectContaining({ subject: "copilot", message: expect.stringContaining("Process identification"),
+        remediation: expect.stringContaining("coord doctor") });
+      expect(check()).toContainEqual(unavailable);
+      status = 0;
+      expect(check()).toContainEqual(unavailable);
+    } finally { probe.mockRestore(); }
 
     // 7. Foreign preToolUse handler in .github/copilot/settings.local.json reports DOCTOR_CODES.lifecycleHooks.
     const copilotSettings = join(clone, ".github/copilot/settings.local.json");
