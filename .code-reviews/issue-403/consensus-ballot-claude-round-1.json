@@ -1,0 +1,15 @@
+{
+  "actionId": "45d45e3b-56e1-44ea-8f63-85f38d275fec",
+  "agent": "claude",
+  "artifact": "consensus-ballot",
+  "disposition": "approve",
+  "inputSetHash": "ba777d995af985b5b15f3abae1c800804422db57ecaad8c97ad6f9c55509dad2",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "I approve 479514ba, which I wrote, so the other votes are the independent check. It answers all eleven required changes. Codex and Claude submit a waiting message only when the input holds the whole message, and a draft that quotes the action ID gets no key and no charge. The Grok sidebar, Claude Vim, slash-menu, Muse and unboxed-prompt gaps are closed, and the missing planned tests were added. For this ballot I reread the source diff and probed the message matcher: a genuine waiting message was recognized for Claude, Codex, Antigravity and Muse at every width from 24 to 200 columns. The coordinator's full check result was still pending when I submitted, so I do not claim that those checks passed. Cursor behaviour during live turns remains unmeasured.",
+  "requiredChanges": [],
+  "responseSha256": "3142f7497eecd5f7023d2de577cd10cca9f102f4f39b39e1ece67e0f9a52e62a",
+  "revisionCommitSha": "479514baea181901bd1d4ea864420dfa7a2c59b5",
+  "round": 1
+}
