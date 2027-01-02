@@ -172,9 +172,19 @@ launcher_probe() (
   exit "$status"
 )
 
+# Match option declarations at line starts, including aliases and --sandbox[=<mode>].
+# Descriptions such as "Use with --sandbox" do not declare an option.
+launcher_help_lists() {
+  local start=$'(^|\n)[[:blank:]]*([Oo]ptions:?[[:blank:]]+)?'
+  local value='(<[^>]+>|\[[^]]+\]|[A-Z][A-Z0-9_-]*)'
+  local option="(--[[:alnum:]-]+|-[[:alnum:]])(([[:blank:]]+|=)?$value)?"
+  local token="$start($option[[:blank:],]+)*$2([[:space:],=<[]|$)"
+  [[ "$1" =~ $token ]]
+}
+
 # Help and version prove identity and options, never sandbox enforcement.
 launcher_check_grok() {
-  local bin="$1" output line flag token version_status=0
+  local bin="$1" output line flag version_status=0
   local build='^grok 2\.[0-9]+\.[0-9]+[^[:space:]]* .*\[unified\]$'
   printf 'Grok executable: %s' "$bin" >&2
   if [[ -L "$bin" ]]; then
@@ -199,18 +209,65 @@ launcher_check_grok() {
     echo "ERROR: Grok --help failed or timed out." >&2
     return 1
   fi
-  # Follow only the option list at the start of a line. A description such
-  # as "Use with --sandbox" does not declare that option. Allow aliases and
-  # multiple declarations on one line, including --sandbox[=<mode>].
-  local start=$'(^|\n)[[:blank:]]*([Oo]ptions:?[[:blank:]]+)?'
-  local value='(<[^>]+>|\[[^]]+\]|[A-Z][A-Z0-9_-]*)'
-  local option="(--[[:alnum:]-]+|-[[:alnum:]])(([[:blank:]]+|=)?$value)?"
   for flag in --sandbox --model; do
-    token="$start($option[[:blank:],]+)*$flag([[:space:],=<[]|$)"
-    if [[ ! "$output" =~ $token ]]; then
+    if ! launcher_help_lists "$output" "$flag"; then
       echo "ERROR: Grok --help is missing the required $flag option." >&2
       return 1
     fi
+  done
+}
+
+# OpenCode 2.2.2 only accepts --model in its minimal interactive interface.
+# Older versions treat "mini" as a project path. Leave ambiguous launches alone.
+launcher_prepare_opencode() {
+  local output warning
+  # Scan only this function's copy of argv. A prompt can itself be "mini" or "run".
+  while (( $# )); do
+    case "$1" in
+      --) return 0 ;;
+      --prompt|--session|-s|--server|--log-level|--completions|--agent|--replay-limit)
+        [[ $# -gt 1 && "$2" != -- ]] || return 0
+        shift
+        ;;
+      --model|--model=*|-m)
+        if ! output="$(launcher_probe "${coord_agent_cmd[@]}" --help)"; then
+          warning="opencode --help failed or timed out"
+        elif launcher_help_lists "$output" --model; then
+          return 0
+        elif ! output="$(launcher_probe "${coord_agent_cmd[@]}" mini --help)"; then
+          warning="opencode mini --help failed or timed out"
+        elif launcher_help_lists "$output" --model; then
+          coord_agent_cmd+=(mini)
+          return 0
+        else
+          warning="neither opencode nor opencode mini lists --model"
+        fi
+        echo "WARNING: $warning. Passing the model option to opencode unchanged." >&2
+        return 0
+        ;;
+      -*) ;;
+      *) return 0 ;; # Explicit subcommand or directory.
+    esac
+    shift
+  done
+}
+
+# Accept only literal values, whether from tmux, a direct launch or saved
+# settings from the coordinator. The effort token also goes into a TOML string.
+launcher_settings() {
+  local model_pattern='^[A-Za-z0-9][^[:space:][:cntrl:]]*$' effort_pattern='^[A-Za-z][A-Za-z0-9_-]*$'
+  coord_model=""
+  coord_effort=""
+  while (( $# )); do
+    if [[ "$1" == --model && -z "$coord_model" && "${2:-}" =~ $model_pattern ]]; then
+      coord_model="$2"
+    elif [[ "$1" == --effort && -z "$coord_effort" && "${2:-}" =~ $effort_pattern ]]; then
+      coord_effort="$2"
+    else
+      echo "ERROR: expected --model <id> or --effort <level>, each at most once with a valid value." >&2
+      return 1
+    fi
+    shift 2
   done
 }
 
@@ -236,9 +293,15 @@ launcher_executable() {
 # expansion is written as ${a[@]+"${a[@]}"} because macOS /bin/bash is 3.2,
 # where a plain "${a[@]}" on an empty array aborts under `set -u`.
 launcher_command() {
+  local settings='${coord_model:+--model "$coord_model"}'
+  case "$1" in
+    claude|antigravity) settings+=' ${coord_effort:+--effort "$coord_effort"}' ;;
+    codex) settings+=' ${coord_effort:+-c "model_reasoning_effort=\"$coord_effort\""}' ;;
+    muse|grok|cursor|copilot) settings+=' ${coord_effort:+--reasoning-effort "$coord_effort"}' ;;
+  esac
   case "$1" in
     claude)
-      printf 'exec "${coord_agent_cmd[@]}" --permission-mode auto ${coord_grant[@]+"${coord_grant[@]}"}\n'
+      printf 'exec "${coord_agent_cmd[@]}" --permission-mode auto ${coord_grant[@]+"${coord_grant[@]}"} %s\n' "$settings"
       ;;
     codex)
       # Keep the workspace sandbox and review required escalations automatically:
@@ -247,7 +310,7 @@ launcher_command() {
       # COORD_ISSUE of whichever launch started it, not this pane's (issue 186).
       # coord start updates before launch; never self-update inside the pane.
       # Inline mode keeps output in tmux history for mouse scrolling.
-      printf 'exec "${coord_agent_cmd[@]}" -c check_for_update_on_startup=false -c tui.vim_mode_default=false --approve-for-me --no-alt-screen --no-daemon ${coord_grant[@]+"${coord_grant[@]}"}\n'
+      printf 'exec "${coord_agent_cmd[@]}" -c check_for_update_on_startup=false -c tui.vim_mode_default=false --approve-for-me --no-alt-screen --no-daemon ${coord_grant[@]+"${coord_grant[@]}"} %s\n' "$settings"
       ;;
     antigravity)
       # agy installs into ~/.local/bin, which a login shell does not always
@@ -268,7 +331,7 @@ launcher_command() {
       # also contradicts --dangerously-skip-permissions on the same line. The
       # add-dir below is therefore advisory for this vendor until the sandbox
       # can be verified against a real agy run that pushes.
-      printf 'exec "${coord_agent_cmd[@]}" --mode accept-edits --dangerously-skip-permissions ${coord_grant[@]+"${coord_grant[@]}"}\n'
+      printf 'exec "${coord_agent_cmd[@]}" --mode accept-edits --dangerously-skip-permissions ${coord_grant[@]+"${coord_grant[@]}"} %s\n' "$settings"
       ;;
     gemini)
       # No mailbox grant: gemini is not a configured coordination harness and
@@ -279,7 +342,7 @@ launcher_command() {
       # Interactive, pull-only participant. --model is supplied by tmux or the
       # owner as argv; preserve native permission configuration and prompts for
       # external receipt/input paths. No --add-dir or native hook integration.
-      printf 'exec "${coord_agent_cmd[@]}" "$@"\n'
+      printf 'launcher_prepare_opencode "$@"\nexec "${coord_agent_cmd[@]}" "$@"\n'
       ;;
     muse)
       # Automatic participant without lifecycle hooks: Muse's sandbox protects .git, blocking the
@@ -288,20 +351,20 @@ launcher_command() {
       # This permits writes anywhere the owner can write, including receipts;
       # Muse has no --add-dir, so do not pass coord_grant. The PATH Git shim is
       # still installed, but native hooks and live containment are unverified.
-      printf 'exec "${coord_agent_cmd[@]}" --approval-mode never --disable-sandbox --trust-workspace\n'
+      printf 'exec "${coord_agent_cmd[@]}" --approval-mode never --disable-sandbox --trust-workspace %s\n' "$settings"
       ;;
     cursor|grok)
       # launcher_prepare_grok set the arguments. An issue gets --trust and its
       # own sandbox profile; manual mode gets neither. Permission review stays
       # with Grok and the owner's settings: never add an approval override.
       # Inline mode is the terminal layout src/tmux.ts recognizes.
-      printf 'exec "${coord_agent_cmd[@]}" ${coord_grok_args[@]+"${coord_grok_args[@]}"} --no-alt-screen ${coord_grok_model[@]+"${coord_grok_model[@]}"}\n'
+      printf 'exec "${coord_agent_cmd[@]}" ${coord_grok_args[@]+"${coord_grok_args[@]}"} --no-alt-screen %s\n' "$settings"
       ;;
     copilot)
       # launcher_prepare_copilot sets narrow least-privilege rules and the OS
       # child-process sandbox in automated issue mode, and leaves manual mode
       # interactive. Never pass --allow-all or blanket shell grants.
-      printf 'exec "${coord_agent_cmd[@]}" --no-auto-update ${coord_copilot_args[@]+"${coord_copilot_args[@]}"} ${coord_copilot_model[@]+"${coord_copilot_model[@]}"}\n'
+      printf 'exec "${coord_agent_cmd[@]}" --no-auto-update ${coord_copilot_args[@]+"${coord_copilot_args[@]}"} %s\n' "$settings"
       ;;
     *)
       return 1
@@ -309,23 +372,17 @@ launcher_command() {
   esac
 }
 
-# launcher_prepare_grok [--model <id>]
+# launcher_prepare_grok [--model <id>] [--effort <level>]
 #
 # Ask the installed coordinator to validate this launch and, for an issue, write
 # the clone's sandbox profile. It resolves the saved issue state itself, so the
 # generated script holds no machine paths. An issue that cannot be verified
 # never falls back to manual mode or to wider access.
 launcher_prepare_grok() {
-  local entry plan line profile="" model="" supplied=""
+  local entry plan line profile="" saved=()
   coord_grok_args=()
-  coord_grok_model=()
-  if [[ $# -gt 0 ]]; then
-    if [[ $# -ne 2 || "$1" != --model || -z "$2" ]]; then
-      echo "ERROR: this launcher accepts only --model <id>." >&2
-      return 1
-    fi
-    supplied="$2"
-  fi
+  launcher_settings "$@" || return 1
+  local supplied_model="$coord_model" supplied_effort="$coord_effort"
   if [[ "${COORD_MANUAL:-}" == 1 ]]; then
     unset COORD_ISSUE COORD_GROK_RUNTIME COORD_GROK_COMPLETE COORD_GROK_RESPONSES
   fi
@@ -335,7 +392,6 @@ launcher_prepare_grok() {
       echo "ERROR: this clone has no coordinator installation, so issue ${COORD_ISSUE:-?} cannot be verified. Re-run coord install." >&2
       return 1
     fi
-    model="$supplied"
   else
     if ! plan="$("$coord_agent_node" "$entry" grok-launch --clone "$PWD")"; then
       echo "ERROR: Grok was not started. Resolve the problem above, then run coord <issue> or coord attach <issue> in the owner checkout." >&2
@@ -344,13 +400,15 @@ launcher_prepare_grok() {
     while IFS= read -r line; do
       case "$line" in
         profile=*) profile="${line#profile=}" ;;
-        model=*) model="${line#model=}" ;;
+        model=*|effort=*) saved+=("--${line%%=*}" "${line#*=}") ;;
         manual) ;;
         *) echo "ERROR: unexpected launch preparation output." >&2; return 1 ;;
       esac
     done <<< "$plan"
-    if [[ -n "$supplied" && "$supplied" != "$model" ]]; then
-      echo "ERROR: the supplied model does not match the saved model for this launch." >&2
+    launcher_settings ${saved[@]+"${saved[@]}"} || return 1
+    if [[ ( -n "$supplied_model" && "$supplied_model" != "$coord_model" ) ||
+          ( -n "$supplied_effort" && "$supplied_effort" != "$coord_effort" ) ]]; then
+      echo "ERROR: the supplied model or effort does not match the saved Grok settings." >&2
       return 1
     fi
     if [[ -n "${COORD_ISSUE:-}" && -z "$profile" ]]; then
@@ -359,7 +417,6 @@ launcher_prepare_grok() {
     fi
   fi
   if [[ -n "$profile" ]]; then coord_grok_args=(--trust --sandbox "$profile"); fi
-  if [[ -n "$model" ]]; then coord_grok_model=(--model "$model"); fi
   unset COORD_GROK_RUNTIME COORD_GROK_COMPLETE COORD_GROK_RESPONSES COORD_GROK_GITHUB_ACCOUNT
   # Routing hint for the credential helper: the sandbox cannot read gh's stored
   # login. The helper still verifies the exact token before giving it to Git.
@@ -381,25 +438,19 @@ launcher_copilot_glob_escape() {
   printf '%s' "$out"
 }
 
-# launcher_prepare_copilot [--model <id>]
+# launcher_prepare_copilot [--model <id>] [--effort <level>]
 #
 # Validate launch readiness, strip workspace repo GitHub tokens so Copilot uses
 # its own login, and configure least-privilege tool rules + OS child sandboxing
 # for automated issues. Fails closed on any verification error.
 launcher_prepare_copilot() {
-  local entry plan line model="" supplied=""
+  local entry plan line saved=()
   local clone="" coord_root="" completes_root="" workspace_config="" issue_root=""
   local agent_dir="" inputs="" worktrees="" responses="" drop="" sandbox_profile="" launcher_path=""
   local allow_shells=() cmd
   coord_copilot_args=()
-  coord_copilot_model=()
-  if [[ $# -gt 0 ]]; then
-    if [[ $# -ne 2 || "$1" != --model || -z "$2" ]]; then
-      echo "ERROR: this launcher accepts only --model <id>." >&2
-      return 1
-    fi
-    supplied="$2"
-  fi
+  launcher_settings "$@" || return 1
+  local supplied_model="$coord_model" supplied_effort="$coord_effort"
   unset COPILOT_ALLOW_ALL
   # Clear inherited outer Copilot shell markers so copilot-bash's hook bypass
   # reflects only the Copilot process this launcher starts.
@@ -416,7 +467,6 @@ launcher_prepare_copilot() {
       echo "ERROR: this clone has no coordinator installation, so issue ${COORD_ISSUE:-?} cannot be verified. Re-run coord install." >&2
       return 1
     fi
-    model="$supplied"
   else
     if ! plan="$("$coord_agent_node" "$entry" copilot-launch --clone "$PWD")"; then
       echo "ERROR: Copilot was not started. Resolve the problem above, then run coord <issue> or coord attach <issue> in the owner checkout." >&2
@@ -426,7 +476,7 @@ launcher_prepare_copilot() {
       [[ -z "$line" ]] && continue
       case "$line" in
         manual) ;;
-        model=*) model="${line#model=}" ;;
+        model=*|effort=*) saved+=("--${line%%=*}" "${line#*=}") ;;
         clone=*) clone="${line#clone=}" ;;
         coord_root=*) coord_root="${line#coord_root=}" ;;
         completes_root=*) completes_root="${line#completes_root=}" ;;
@@ -443,18 +493,21 @@ launcher_prepare_copilot() {
         *) echo "ERROR: unexpected Copilot launch preparation output." >&2; return 1 ;;
       esac
     done <<< "$plan"
-    if [[ -n "$supplied" && -n "$model" && "$supplied" != "$model" ]]; then
-      echo "ERROR: the supplied model does not match the saved model for this launch." >&2
-      return 1
+    launcher_settings ${saved[@]+"${saved[@]}"} || return 1
+    if [[ -z "${COORD_ISSUE:-}" ]]; then
+      coord_model="${coord_model:-$supplied_model}"
+      coord_effort="${coord_effort:-$supplied_effort}"
     fi
-    if [[ -n "$supplied" && -z "$model" ]]; then
-      model="$supplied"
+    if [[ ( -n "$supplied_model" && "$supplied_model" != "$coord_model" ) ||
+          ( -n "$supplied_effort" && "$supplied_effort" != "$coord_effort" ) ]]; then
+      echo "ERROR: the supplied model or effort does not match the saved Copilot settings." >&2
+      return 1
     fi
   fi
   unset COORD_COPILOT_RUNTIME COORD_COPILOT_COMPLETE COORD_COPILOT_RESPONSES
 
   if [[ "${COORD_ISSUE:-}" =~ ^[1-9][0-9]*$ && "${COORD_MANUAL:-}" != 1 ]]; then
-    if [[ -z "$model" || -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
+    if [[ -z "$coord_model" || -z "$clone" || -z "$coord_root" || -z "$completes_root" || -z "$workspace_config" || \
           -z "$issue_root" || -z "$agent_dir" || -z "$inputs" || -z "$worktrees" || -z "$responses" || -z "$drop" ]]; then
       echo "ERROR: Copilot launch preparation returned incomplete issue context for issue $COORD_ISSUE." >&2
       return 1
@@ -540,10 +593,6 @@ launcher_prepare_copilot() {
       COORD_COPILOT_SANDBOX_DROP \
       COORD_COPILOT_SANDBOX_LAUNCHER \
       COORD_COPILOT_SANDBOX_PROFILE
-  fi
-
-  if [[ -n "$model" ]]; then
-    coord_copilot_model=(--model "$model")
   fi
 }
 
@@ -1014,13 +1063,19 @@ write_launcher() {
   setup="launcher_environment \"$agent\" \"$executable\""
   if [[ "$agent" == cursor || "$agent" == grok ]]; then
     setup="# coord-grok-launcher-v1
-$(declare -f launcher_find_grok launcher_select_grok launcher_probe launcher_check_grok launcher_prepare_grok)
+$(declare -f launcher_find_grok launcher_select_grok launcher_probe launcher_help_lists launcher_check_grok launcher_prepare_grok)
 $setup"
     prepare='launcher_prepare_grok "$@"'
   elif [[ "$agent" == copilot ]]; then
     setup="$(declare -f launcher_copilot_glob_escape launcher_prepare_copilot)
 $setup"
     prepare='launcher_prepare_copilot "$@"'
+  elif [[ "$agent" == opencode ]]; then
+    setup="$(declare -f launcher_probe launcher_help_lists launcher_prepare_opencode)
+$setup"
+  elif [[ "$agent" != gemini ]]; then
+    setup='launcher_settings "$@"
+'"$setup"
   fi
 
   # cd by script location, not by a baked-in absolute path: a clone that moves
@@ -1037,7 +1092,8 @@ $setup"
 set -euo pipefail
 cd "\$(dirname "\${BASH_SOURCE[0]}")"
 
-$(declare -f launcher_environment launcher_vendor_command)
+# coord-start-settings-v1
+$(declare -f launcher_environment launcher_vendor_command launcher_settings)
 $setup
 
 # Use the selected pnpm directly; enabling Corepack can replace native pnpm

@@ -543,7 +543,7 @@ const commandDescriptions: Record<string, string> = {
   "hook-scope": "Read the clone's verification scope; invoked by hooks.",
   "agent-event": "Record a vendor hook callback supplied on stdin; this is not an owner command for marking work complete.",
   "git-guard": "Evaluate a native shell-tool hook request supplied on stdin, using the installed clone binding.",
-  "copilot-launch": "Internal launcher preflight for Copilot clones; validates hooks, enforcement wrappers, sandbox, and frozen model.",
+  "copilot-launch": "Internal preflight for Copilot clones. Validates hooks, enforcement wrappers, sandbox and starting settings.",
   auth: "Show (status) or renew (login) this workspace's GitHub account credentials; git-credential is Git's helper. Example: coord auth status.",
   "containment-probe": "Record an actual harness-tool observation, not an invented trust result; follow the agent action's probe instructions."
 };
@@ -865,6 +865,11 @@ const prepareIssueStart = (parsed: ParsedArgs, io: CliIo) => {
   return { resolution, issueAgents, agentRoots, recheck };
 };
 
+const launchSettings = (agent: CoordinatorConfig["agents"][number]): string[] => [
+  ...(agent.model === undefined ? [] : [`model=${agent.model}`]),
+  ...(agent.effort === undefined ? [] : [`effort=${agent.effort}`])
+];
+
 /**
  * The generated Grok launcher's internal step: check this clone's saved
  * binding, then write the sandbox profile an issue needs. Prints one record per
@@ -885,11 +890,10 @@ const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): s
   if (registered === undefined || !isGrokSeat(registered.id)) {
     throw new Error(`${clone} is not the Grok clone registered in ${workspace.configPath}. Run coord install.`);
   }
-  const model = (agent: { model?: string }): string => agent.model === undefined ? "" : `model=${agent.model}\n`;
   const supplied = ["COORD_GROK_RUNTIME", "COORD_GROK_COMPLETE", "COORD_GROK_RESPONSES"].map((name) => io.env[name] || undefined);
   if (!io.env.COORD_ISSUE) {
     if (supplied.some((value) => value !== undefined)) throw new Error("Issue locations were supplied without COORD_ISSUE.");
-    return `manual\n${model(registered)}`;
+    return ["manual", ...launchSettings(registered), ""].join("\n");
   }
   const issue = parseIssue(io.env.COORD_ISSUE);
   if (supplied.some((value) => value === undefined) && supplied.some((value) => value !== undefined)) {
@@ -914,7 +918,7 @@ const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): s
     throw new Error(`The supplied locations do not match the saved state of issue ${issue}.`);
   }
   assertGrokLaunchReady({ paths, agent, host });
-  return `profile=${prepareGrokProfile({ paths, agent: agent.id, clone, host })}\n${model(agent)}`;
+  return [`profile=${prepareGrokProfile({ paths, agent: agent.id, clone, host })}`, ...launchSettings(agent), ""].join("\n");
 };
 
 const COPILOT_MODEL_PATTERN = /^[A-Za-z0-9][^\s\p{Cc}]*$/u;
@@ -966,8 +970,8 @@ const declaredCopilotShellExecutables = (start: ReturnType<typeof readStartState
 
 /**
  * The generated Copilot launcher's internal step: validate hook exclusivity,
- * managed wrappers/launcher, host OS sandbox, and frozen model; emit canonical
- * issue sandbox paths and sanitized verification executables.
+ * managed wrappers/launcher, host OS sandbox and frozen model. Emit starting
+ * settings, canonical issue sandbox paths and sanitized verification executables.
  */
 const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
   const clone = realpathSync(requestedClone);
@@ -986,7 +990,6 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
   if (registered === undefined || registered.id !== "copilot") {
     throw new Error(`${clone} is not the Copilot clone registered in ${workspace.configPath}. Run coord install.`);
   }
-  const modelLine = (agent: { model?: string }): string => agent.model === undefined ? "" : `model=${agent.model}\n`;
   // Hook exclusivity applies in manual mode too: Copilot must never load product
   // Claude hooks alongside coord's hooks, while issue-only permissions stay separate.
   assertCopilotHookExclusivity(clone);
@@ -995,7 +998,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     if (!io.env.COORD_ISSUE && io.env.COORD_MANUAL !== "1" && supplied.some((value) => value !== undefined)) {
       throw new Error("Issue locations were supplied without COORD_ISSUE.");
     }
-    return `manual\n${modelLine(registered)}`;
+    return ["manual", ...launchSettings(registered), ""].join("\n");
   }
   const issue = parseIssue(io.env.COORD_ISSUE);
   if (supplied.some((value) => value === undefined) && supplied.some((value) => value !== undefined)) {
@@ -1048,7 +1051,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     ? canonical(writeCopilotMacSandboxProfile(clone, sandboxPaths))
     : "";
   const lines = [
-    `model=${agent.model}`,
+    ...launchSettings(agent),
     `clone=${sandboxPaths.clone}`,
     `coord_root=${sandboxPaths.coordRoot}`,
     `completes_root=${sandboxPaths.completesRoot}`,

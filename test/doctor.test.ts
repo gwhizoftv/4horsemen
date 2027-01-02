@@ -246,6 +246,18 @@ describe("coord doctor", () => {
     expect(launcherFindings.map((item) => item.code)).not.toContain(DOCTOR_CODES.hooks);
   });
 
+  it("reports a launcher that cannot apply the configured effort", () => {
+    const { fixture, clone, config, save } = installed(undefined, ["codex"]);
+    const launcher = join(clone, "start-codex.sh");
+    config.agents[0]!.effort = "high";
+    save(config);
+    expect(report(fixture).findings).toEqual([]);
+    writeFileSync(launcher, readFileSync(launcher, "utf8").replace("# coord-start-settings-v1\n", ""));
+    expect(report(fixture).findings).toMatchObject([{
+      class: "launcher", subject: launcher, message: expect.stringContaining("starting settings"), remediation: expect.stringContaining("coord install")
+    }]);
+  });
+
   it("reports disabled Claude quota telemetry without changing anything", () => {
     const { fixture, clone } = installed();
     const launcher = join(clone, "start-claude.sh");

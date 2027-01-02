@@ -434,14 +434,20 @@ it("reports empty checks and pending future entry points without fabricating a p
   expect(report).not.toContain("Added checks verified");
 });
 
-it("displays Copilot's concrete frozen starting model in the issue report", () => {
+it("reports frozen starting models and effort independently", () => {
   const base = start("owner-only");
+  expect(renderIssueReport(base, complete())).not.toMatch(/Starting (models|effort):/);
+  const agents = [{ ...base.agents[0]!, effort: "high" }];
+  const effortOnly = renderIssueReport({ ...base, agents }, complete());
+  expect(effortOnly).toContain("Starting effort: cursor=high");
+  expect(effortOnly).not.toContain("Starting models:");
   const withCopilot = {
     ...base,
-    agents: [...base.agents, { id: "copilot", root: "/c-copilot", launcher: "start-copilot.sh", delivery: "both" as const, model: "gpt-5.4" }]
+    agents: [...agents, { id: "copilot", root: "/c-copilot", launcher: "start-copilot.sh", delivery: "both" as const, model: "gpt-5.4", effort: "low" }]
   };
   const report = renderIssueReport(withCopilot, complete());
   expect(report).toContain("Starting models: copilot=gpt-5.4");
+  expect(report).toContain("Starting effort: cursor=high, copilot=low");
 });
 
 it("explains a shared failure of the review checks and how to resume, only while that target is current", () => {

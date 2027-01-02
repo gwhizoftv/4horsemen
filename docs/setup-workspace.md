@@ -251,6 +251,10 @@ coordinator started by an older release with `q` in its terminal. Older
 versions do not register their process for other callers to find.
 
 On the server, onboard the repository and check `coord doctor --owner-ui xterm`.
+Set [starting model and effort](#starting-model-and-effort) in the server's
+workspace `config.json`. Upgrade coord and refresh launchers there before
+adding `effort`. Older servers reject the field. The desktop sends the roster
+selection and leaves the server's settings in place.
 The server needs tmux and the browser support packages above. A missing
 `xdg-open` is fine for remote use. Verify `ssh my-server` from the desktop,
 then run one of these commands there.
@@ -533,7 +537,7 @@ verification, caching, documentation and other policy overrides. Setup keeps
 saved workspace policy unless you replace it with a declaration or new choices.
 Keep the declaration if you want to apply those overrides again.
 
-For agents you keep on the roster, both commands preserve `model`, `xterm` and
+For agents you keep on the roster, both commands preserve `model`, `effort`, `xterm` and
 `codexQuota`. Setup rebuilds `root` from the clone location and retains the
 existing launcher and Grok/Cursor seat rules. Custom `delivery`, `nudgePrelude`,
 `nudgeSubmit`, `harnessProcess` and `terminalProfile` survive. Values matching
@@ -657,6 +661,65 @@ hooks:
 - **Containment:** Muse's own `git status --porcelain` request was refused by
   the PATH Git shim.
 
+### Starting model and effort
+
+After upgrading, run `coord install` to refresh the launchers. Use `coord doctor`
+to check that they support your configured settings. Edit an existing
+entry in `agents` in the workspace `config.json`. Keep its generated paths and
+other settings. For example, add these two fields to the Codex entry.
+
+```json
+{
+  "model": "gpt-5.4",
+  "effort": "high"
+}
+```
+
+Use a model id from the CLI, such as the id shown by `agy models` for
+Antigravity. Model ids start with an ASCII letter or digit and contain no
+whitespace or control characters. Effort starts with an ASCII letter and
+allows letters, digits, `_` and `-`. Check the levels supported by your model
+and CLI version. Coord checks the spelling pattern and passes the value
+through. A vendor may reject or ignore an unsupported level.
+
+| Agent | CLI version checked | Model option | Effort option |
+| --- | --- | --- | --- |
+| Claude | 2.1.358 | `--model` | `--effort` |
+| Codex | 0.180.0 | `--model` | `-c 'model_reasoning_effort="high"'` for high effort |
+| Antigravity | 1.6.7 | `--model` | `--effort` |
+| Muse | 1.5.5 | `--model` | `--reasoning-effort` |
+| Grok, including retained Cursor clones | 2.0.31 | `--model` | `--reasoning-effort` |
+| Copilot | 1.0.129 | `--model` | `--reasoning-effort` |
+| OpenCode | 2.2.2 | `mini --model` | Unsupported |
+
+Either field can be omitted. The launcher leaves unspecified options to the
+vendor, except that [Copilot issues need a concrete model](#github-copilot-cli).
+Codex marks `-c` as deprecated. The override applies only to the launched
+process. OpenCode requires `provider/model` and rejects `effort` in coord's
+config. If bare OpenCode lacks `--model` and `mini` supports it, the launcher
+opens the minimal interactive interface. If either help command fails or
+neither lists `--model`, the launcher warns and passes the original arguments
+to bare OpenCode. That command may reject the model option.
+
+Model selection was verified on OpenCode 2.2.2 with `mini --standalone` and
+a private server. The default background service still needs an owner-attended
+check. With the service already running from another issue, confirm the
+requested model in the new session. Ask OpenCode to run `printenv COORD_ISSUE`
+and `command -v git` in its shell. The first command should print the new
+issue number. The second should resolve to the current clone's
+`.coord/bin/git` through `PATH`.
+
+`coord status` shows the starting settings saved for an issue. Editing the
+workspace affects future issues and new manual launches. A repaired pane
+or restarted reviewer gets the original issue settings. You can still
+switch models or effort in a running session where the CLI supports it.
+
+When running a launcher directly, pass `--model <id>` and, where supported,
+`--effort <level>`. Only the Grok and Copilot launchers consult coord for
+saved settings. Both check supplied options against the issue snapshot.
+In manual mode they use the current workspace settings, and Copilot also
+accepts a value for an unset option.
+
 ### OpenCode and OpenRouter
 
 OpenCode is an opt-in participant with attended, pull-only delivery. Install
@@ -698,20 +761,18 @@ reported by `opencode models openrouter`:
 }
 ```
 
-The optional `model` field is supported only for OpenCode. It accepts a provider
+OpenCode's optional `model` field accepts a provider
 and model separated by `/`, including further slashes and suffixes such as
 `:free` or `:nitro`, without whitespace or control characters. Coordination
-validates that shape; OpenCode validates whether the provider/model exists.
+validates that shape. OpenCode validates whether the provider/model exists.
 The model is passed as one literal `--model` argument, and is preserved when
 reinstalling a selected OpenCode agent. Delete the field to return to OpenCode's
 own selection defaults. No OpenCode configuration file is generated or rewritten.
 
-An issue freezes its model with the rest of its agent configuration. Changing
-runtime config.json affects future issues; restarting a dead pane in an existing
-issue reapplies that issue's model. `/models` may change the current interactive
-session. If `model` is omitted, no model option is passed and OpenCode uses its
-native configuration/selection behavior. A directly invoked start-opencode.sh
-does not read the runtime model; pass `--model` explicitly for that invocation.
+See [starting model and effort](#starting-model-and-effort) for the `mini`
+interface and issue restart behavior. Without a model, the launcher skips
+the help probes and opens OpenCode normally. Use `/models` to change models
+in the current session.
 These options are described in the [OpenCode CLI reference](https://opencode.ai/docs/cli/).
 
 Pull delivery means coordination publishes action.md but does not type actions
@@ -739,10 +800,9 @@ complete/ready receipts, and ballots still use their private response files.
 OpenCode has no coordinator lifecycle hooks, transcript/usage reader, or quota
 recovery. The PATH Git shim is installed, but its resolution and actual refusal
 must be measured through the normal containment probe; native hook coverage is
-unverified. No live OpenCode version or OpenRouter account was available during
-this integration's tests. Launcher, model transport, and owner sends are tested
-with isolated stubs; provider authentication and live TUI behavior remain an
-owner-attended smoke check.
+unverified. Automated launcher, model transport and owner send tests use
+isolated stubs. Live OpenRouter authentication and the default OpenCode
+service still need an owner-attended check.
 
 ### GitHub Copilot CLI
 
@@ -847,8 +907,8 @@ hooks. Coord keeps a launcher that you wrote or that Git tracks, but it
 will not start Grok through it, because it cannot verify the sandbox. Move it
 aside and run `coord install` to generate one. If both `<app>-cursor` and `<app>-grok` clones exist, move one aside first.
 
-To choose a model, set `"model"` on the agent in the workspace `config.json`. A
-started issue keeps the model it started with.
+Set [`model` and `effort`](#starting-model-and-effort) on the Grok or retained
+Cursor agent in the workspace `config.json`. An issue keeps both starting values.
 
 Startup checks, the sandbox and its limits are described in
 [coord-driver.md](coord-driver.md#checking-and-sandboxing-grok).

@@ -4,7 +4,7 @@ import { constants as osConstants, platform, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { isGrokSeat, type AgentConfig, type OwnerUiKind } from "./state.js";
 import { agentRuntimePaths, assertNoSymlink, containedPath, isPathInside } from "./paths.js";
-import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher, hasTerminalDeliveryAdapter } from "./setupWorkspace.js";
+import { agentHarnessProcess, agentNudgeKeyDefaults, agentOwnerUiDefaults, assertGrokLauncher, hasTerminalDeliveryAdapter, launcherSupportsStartSettings } from "./setupWorkspace.js";
 import { shellQuote } from "./agentHookSync.js";
 import { sha256 } from "./hash.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
@@ -271,7 +271,7 @@ const KEY_NAME = `(?:${COMMAND_KEY}|space|tab)`;
 const KEY_ACTION = String.raw`(?:to\s+\w+|accept|allow|apply|approve|cancel|choose|confirm|continue|decline|deny|dismiss|exit|go back|move|navigate|proceed|reject|select|submit|toggle)`;
 const CHOICE_OR_KEY = new RegExp([
   // A period can end an instruction, but "y/n.txt" and "press enter.log" are paths.
-  String.raw`^\[?\d+[.)\]]\s|(?<![\w./-])y(?:es)?\s*\/\s*no?(?!\.?[\w/-])`,
+  String.raw`^\[?\d+[.)\]]\s|(?<![\w./-])y(?:es)?\s*[/·]\s*no?(?!\.?[\w/-])`,
   String.raw`^(?:allow|approve|confirm|deny|reject)(?:$|\s+\w)`,
   String.raw`^(?:do you want|do you trust|would you like|are you sure)\b.*\?$`,
   String.raw`(?<![\w./-])press\s+(?:any|[yn]|ctrl[+-]\w+|${KEY_NAME})(?!\.?[\w/-])`,
@@ -1376,6 +1376,9 @@ export const resolveAgentLauncher = (agent: AgentConfig): string => {
     throw new Error(`Launcher for ${agent.id} escapes agent root: ${launcher}`);
   }
   if (isGrokSeat(agent.id)) assertGrokLauncher(root, launcher);
+  if (!launcherSupportsStartSettings(agent, launcher)) {
+    throw new Error(`Outdated launcher for ${agent.id} cannot apply starting settings. Run coord install to refresh ${launcher}.`);
+  }
   return launcher;
 };
 
@@ -2749,8 +2752,11 @@ export class TmuxController implements TerminalAdapter {
           `COORD_GROK_COMPLETE=${runtime.completeDir}`, `COORD_GROK_RESPONSES=${runtime.responsesDir}`]
       : ["env", `COORD_COPILOT_RUNTIME=${grok!.paths.coordRoot}`,
           `COORD_COPILOT_COMPLETE=${runtime.completeDir}`, `COORD_COPILOT_RESPONSES=${runtime.responsesDir}`];
-    const command = agent.id === "opencode" || isGrokSeat(agent.id) || agent.id === "copilot"
-      ? [...context, launcher, ...(agent.model === undefined ? [] : ["--model", agent.model])].map(shellQuote).join(" ")
+    const args = [...context, launcher];
+    if (agent.model !== undefined) args.push("--model", agent.model);
+    if (agent.effort !== undefined) args.push("--effort", agent.effort);
+    const command = args.length > 1 || agent.id === "opencode" || isGrokSeat(agent.id) || agent.id === "copilot"
+      ? args.map(shellQuote).join(" ")
       : launcher;
     return [
       ["set-option", "-w", "-t", target, "remain-on-exit", "on"],
