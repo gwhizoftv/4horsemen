@@ -1,0 +1,26 @@
+{
+  "actionId": "8274abd3-caa9-425f-be02-26792b4beadc",
+  "agent": "antigravity",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "43e3bc75512fc42bfe2f9ccf406410d2f91370a9b4bfac43d1b20dbaefff5851",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "c944825e7615f9a405ddc68629f98ca493dbc654",
+      "path": ".plans/issue-403/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "Verified at test/xtermDaemon.test.ts:1458-1462 that the simulated Codex screen leaves the real tmux cursor on row 4 after its trailing CRLF, outside the input and gap rows, so updating that fixture with CSI 2;3H is necessary to satisfy the approved cursor veto on restartPane.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "c4793cc9391239757dac3bcb65fb54a268807ad6",
+    "path": ".signals/issue-403/implementation-ready-codex.json"
+  },
+  "responseSha256": "0f3af047948d1af659a5c71ac69c530ee7f590feb6562b0810045b087f78ca4e",
+  "sequence": 1
+}

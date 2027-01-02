@@ -1,0 +1,26 @@
+{
+  "actionId": "658dd666-a16a-44c4-9b7d-efe646119f0f",
+  "agent": "claude",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "43e3bc75512fc42bfe2f9ccf406410d2f91370a9b4bfac43d1b20dbaefff5851",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "c944825e7615f9a405ddc68629f98ca493dbc654",
+      "path": ".plans/issue-403/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "The one added file is necessary and adds no behavior: with my in-progress version of the planned cursor check, test/xtermDaemon.test.ts fails only its Codex restart case because its fake screen leaves the cursor below the footer, and in a scratch copy all 30 tests pass once CSI 2;3H puts the cursor on the prompt, with no assertion changed.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "c4793cc9391239757dac3bcb65fb54a268807ad6",
+    "path": ".signals/issue-403/implementation-ready-codex.json"
+  },
+  "responseSha256": "3b7e61688fa2d66787338b271a97d9b1f6f6f59c5ba1c1fd2fc25a32d27b6bc5",
+  "sequence": 1
+}

@@ -1,0 +1,26 @@
+{
+  "actionId": "187c9f9a-c139-4628-b51b-3439704b4fea",
+  "agent": "codex",
+  "artifact": "amendment-ballot",
+  "disposition": "approve",
+  "inputSetHash": "43e3bc75512fc42bfe2f9ccf406410d2f91370a9b4bfac43d1b20dbaefff5851",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "plans": [
+    {
+      "agent": "claude",
+      "commitSha": "c944825e7615f9a405ddc68629f98ca493dbc654",
+      "path": ".plans/issue-403/plan.md"
+    }
+  ],
+  "priorApprovals": [],
+  "protocolVersion": 2,
+  "rationale": "Moving the simulated Codex caret from row 4 to input row 1 in test/xtermDaemon.test.ts preserves the existing successful restart assertion under the approved cursor veto without changing product behavior.",
+  "request": {
+    "agent": "codex",
+    "commitSha": "c4793cc9391239757dac3bcb65fb54a268807ad6",
+    "path": ".signals/issue-403/implementation-ready-codex.json"
+  },
+  "responseSha256": "bf8f52cbb417de1e4bee0af25610fa3a59658f0b1a3f4131680cbda3757780be",
+  "sequence": 1
+}
