@@ -1,0 +1,31 @@
+{
+  "protocolVersion": 1,
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "agent": "codex",
+  "inputSetHash": "eb63f81ffcc27eaa93a438c148ba628159c97ff249f7e9c468a2abc48683ba30",
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "601de39aee98d0d531e5e160038918ae75fee100",
+  "scopeHash": "01256b9b89a94e3bdee3a57f21d2ddb01e31353ad640bd4489e578bb52d12da4",
+  "approvedPaths": [
+    "docs/repo-map.md",
+    "docs/setup-workspace.md",
+    "scripts/lib/launcher.sh",
+    "src/agentTrust.ts",
+    "src/cli.ts",
+    "src/coordinatorRunner.ts",
+    "src/copilotAccess.ts",
+    "src/doctor.ts",
+    "src/gitExec.ts",
+    "src/install.ts",
+    "src/postComplete.ts",
+    "src/processIdentity.ts",
+    "src/setupWorkspace.ts",
+    "test/cli.test.ts",
+    "test/doctor.test.ts",
+    "test/install.launchers.test.ts",
+    "test/install.uninstall.test.ts",
+    "test/prepareAgentBranch.test.ts",
+    "test/runLoop.publication.test.ts"
+  ]
+}
