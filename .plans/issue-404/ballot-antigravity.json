@@ -1,0 +1,56 @@
+{
+  "actionId": "400399a8-67d7-42a9-a1f3-3de0522e28bf",
+  "agent": "antigravity",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0643e1cfb3f21fc9a1ab2267e0b5b8906d035fdc274f4f48353c63ec22461db0",
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6dfc31a29b6b8835dfe66e1f6860c6192b94bd3d",
+      "path": ".plans/issue-404/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "16cef32e8199a41ace9b17f2cb91239d0c0e4760",
+      "path": ".plans/issue-404/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "4a03d6e282860cd7b5853c1f2bbdc924f9363551",
+      "path": ".plans/issue-404/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Claude's plan keeps existing runner claim and stopRunner semantics intact via a fast zero-warning Perl sysctl reader and headless models.list probe, and the listed changes close its remaining onboarding, ownership, trust-boundary, and in-sandbox test gaps.",
+  "requiredChanges": [
+    "In Part 1 model verification, require policy === undefined || policy.state === 'enabled' when checking models.list, rejecting 'disabled', 'unconfigured', and any other non-enabled policy state.",
+    "Run Copilot onboarding verification whenever agents includes 'copilot' even when home === null (supporting COPILOT_GITHUB_TOKEN without a home), have onboard() in src/install.ts fail closed with a blocking unresolved finding if Copilot is configured without verified results, and treat unverified COPILOT_PROVIDER_BASE_URL setups as a blocking unresolved finding instead of exiting 0.",
+    "Evaluate sign-in status and local model validity ('auto', malformed IDs, and unreadable or non-string model values in settings.json) independently so both findings are emitted together when both fail, and never save mai-code-2 over an invalid or unreadable settings.json.",
+    "Prevent copilot --headless --no-auto-update --stdio from writing lock files or logs into the user's real $COPILOT_HOME (use a private 0700 disposable temp directory and --log-dir with guaranteed cleanup, avoiding leaving plaintext token copies on disk).",
+    "Do not pass --add-dir or native Copilot file-tool write grants for the external scratch TMPDIR in scripts/lib/launcher.sh (which would load .github/skills and .github/agents as trusted config); keep it scoped to copilot-bash and validate in copilot-bash that it does not overlap $clone, $coord_root, or $completes_root.",
+    "Include process.getuid() in the /tmp scratch directory name, verify clone-bound ownership before uninstall deletes an existing same-user directory (preserving foreign directories), and support a validated scratch-base override for test fixtures inside an enclosing writable $TMPDIR so uninstall and launcher tests pass when run under an outer macOS Seatbelt sandbox.",
+    "In src/processIdentity.ts, distinguish a live process hidden by a stricter sandbox (kill(pid, 0) succeeds when kernel lookup returns no data -> null/unavailable so a live claim is never discarded) from a vanished or other-user PID (kill(pid, 0) throws ESRCH or EPERM -> '' so stale claims are cleared).",
+    "In test/install.launchers.test.ts, exercise runPostComplete end-to-end inside copilot-bash (asserting a nonempty persisted leader processIdentity) in addition to claimRunner and observeRunner."
+  ],
+  "responseSha256": "f075fa5b46e01bbcdf00f19f176a7c21688f23161ecb45465bb563365b736424",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c6cbc08d7d469836b2d3fb16d9c17cb07045abfc",
+      "path": ".plans/issue-404/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "801f83a9be6f0129d8da242a4ace5124a2c0ad6d",
+      "path": ".plans/issue-404/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "65e853a5e1f177cf53d4e73a32be7208036bc956",
+      "path": ".plans/issue-404/review.md"
+    }
+  ]
+}

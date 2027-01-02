@@ -1,0 +1,57 @@
+{
+  "actionId": "38a1f06a-0583-4f72-a369-52f3d5785b20",
+  "agent": "claude",
+  "artifact": "plan-ballot",
+  "choice": "claude",
+  "inputSetHash": "0643e1cfb3f21fc9a1ab2267e0b5b8906d035fdc274f4f48353c63ec22461db0",
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6dfc31a29b6b8835dfe66e1f6860c6192b94bd3d",
+      "path": ".plans/issue-404/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "16cef32e8199a41ace9b17f2cb91239d0c0e4760",
+      "path": ".plans/issue-404/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "4a03d6e282860cd7b5853c1f2bbdc924f9363551",
+      "path": ".plans/issue-404/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "I chose my own plan because it is the smallest complete fix and the only one that explicitly keeps today's claim text, so running coordinators survive an upgrade and a PID reused by another user still clears, and it uses a fixed /tmp directory the wrapper can recreate, while the gaps the reviews found in it have small local fixes, listed as required changes; I did not adopt copying COPILOT_HOME for the model query, because that duplicates saved tokens and the query left settings.json unchanged when I ran it signed out, or an ownership marker, because /tmp cleaning can delete it and block launches.",
+  "requiredChanges": [
+    "onboard() in src/install.ts must fail closed. If the roster includes Copilot and no completed access check is supplied, add a blocking finding, so a direct caller cannot register a workspace unchecked. Run the check even when home is null: use only credentials from the supplied environment, never the real user's login, and report an unresolved finding if there are none. Cover the direct call in an existing onboarding test.",
+    "With COPILOT_PROVIDER_BASE_URL set, do not report success while the provider's model is unverified. Emit a blocking finding that says what is unchecked and how to retry, unless access is positively confirmed. Change the custom-provider row in the onboarding test to expect this.",
+    "Count a listed model as available only when its policy is absent or enabled. Treat unconfigured, and any unknown state, as unavailable, and explain that the model must be enabled or another one chosen. Relax this only if the planned signed-in models.list check shows that unconfigured models are usable.",
+    "Evaluate model validity and sign-in independently instead of as exclusive rows of the outcome table. A signed-out owner whose model is auto or malformed must get both findings in one run. Add that combination to the onboarding test table.",
+    "Do not pass the temporary directory to Copilot with --add-dir, and add no file-tool grants for it. Copilot CLI 1.0.129 help says --add-dir also loads .github/skills and .github/agents from that directory as trusted configuration. Expose it only through the OS sandbox and TMPDIR. Change the launcher test to expect the exported variable and unchanged tool grants.",
+    "Let tests choose the base of the temporary directory through an optional argument passed by existing test-only dependencies, while production always uses the real path of /tmp. Inside Copilot's macOS sandbox a fixture clone's sibling directory under /tmp cannot be created, so the launch, launcher and uninstall tests would fail there. Fixtures should use a base under the current TMPDIR, outside the fixture clone and runtime.",
+    "Inside copilot-bash, run one real hook through runPostComplete using the existing seedPendingPublication fixture, and assert that the saved journal row has a nonempty processIdentity for the hook's leader. Calling processIdentity alone would still pass if onSpawn stopped saving it. Keep the claimRunner and observeRunner checks.",
+    "On macOS, treat EINVAL from KERN_PROCARGS2 as no match only when KERN_PROC_PID shows a zombie or a process owned by another user. For a live process of the same user, return unavailable so that a failed read cannot disprove a live claim. Cover both outcomes in the reworked invisible-versus-unavailable test.",
+    "Include the numeric user id in the temporary directory name, so that two local users with the same clone path cannot block each other. Keep the planned owner, mode and link checks at creation, in the wrapper and before removal."
+  ],
+  "responseSha256": "91616e04ff026ac798eff6363e36bc94de5edda6ea11e301589c9ccf63bf0e47",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c6cbc08d7d469836b2d3fb16d9c17cb07045abfc",
+      "path": ".plans/issue-404/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "801f83a9be6f0129d8da242a4ace5124a2c0ad6d",
+      "path": ".plans/issue-404/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "65e853a5e1f177cf53d4e73a32be7208036bc956",
+      "path": ".plans/issue-404/review.md"
+    }
+  ]
+}

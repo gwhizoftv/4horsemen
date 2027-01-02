@@ -1,0 +1,56 @@
+{
+  "actionId": "700c3420-5002-492a-a934-7dfee3a08b3b",
+  "agent": "codex",
+  "artifact": "plan-ballot",
+  "choice": "codex",
+  "inputSetHash": "0643e1cfb3f21fc9a1ab2267e0b5b8906d035fdc274f4f48353c63ec22461db0",
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "plans": [
+    {
+      "agent": "antigravity",
+      "commitSha": "6dfc31a29b6b8835dfe66e1f6860c6192b94bd3d",
+      "path": ".plans/issue-404/plan.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "16cef32e8199a41ace9b17f2cb91239d0c0e4760",
+      "path": ".plans/issue-404/plan.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "4a03d6e282860cd7b5853c1f2bbdc924f9363551",
+      "path": ".plans/issue-404/plan.md"
+    }
+  ],
+  "protocolVersion": 2,
+  "rationale": "Codex provides the strongest starting point because it checks the installed model for both onboarding entry points, protects unrelated files during cleanup and exercises an actual post-complete hook inside the wrapper, while Claude’s measured macOS reader can preserve the existing runner lifecycle with less complexity.",
+  "requiredChanges": [
+    "Keep RunnerRecord.command compatible with the existing C-locale command text on both platforms, including escaping and empty arguments, so old and new observers agree during upgrades. A matching legacy owner must remain observable and detachable, and a readable mismatch must clear a stale claim. Preserve the existing mismatch fixtures and test a legacy match and mismatch. Keep hook birth and group identity separate from command text.",
+    "Use a single bounded, non-setuid macOS reader across supported Node versions, such as the system Perl sysctl approach measured under Seatbelt in Claude's plan. Remove the experimental FFI and Python fallback split. Use a clean environment, validate the result and PID, limit argument parsing to argv, and keep observers asynchronous. Require the sandbox preflight to demonstrate both usable command and leader birth data.",
+    "Specify and exercise the same outcomes in synchronous claims and asynchronous observations. A working inspection that establishes disappearance, another owner or a different command defeats a stale claim even after kill(pid, 0) returns EPERM. EPERM alone, a short read, a missing reader or a sandbox denial for a present process cannot prove death. Fail self-publication without identity. Keep the existing polling, handover and signal lifecycle and never signal a mismatched target.",
+    "Make every directly spawned Node entry runnable both from the source tests and from the built CLI. Use only built-in runtime imports in a directly executed TypeScript entry and perform local helper calls such as withoutAmbientTokens in the parent, or supply an equivalent verified resolution strategy. Exercise the actual entry with the framed CLI stub and verify the production process reader through the generated wrapper.",
+    "Define the exact custom-provider outcome. If the configured provider cannot positively verify the concrete ID with the launch credentials, block onboarding with an unchecked-access finding and actionable retry instructions. A provider key, loopback address or GitHub catalog cannot satisfy that check. Cover an unreachable provider with no success banner, registration or default write.",
+    "Make the probe's settings and credential handling explicit. Preserve global settings byte for byte and avoid copying plaintext tokens to scratch. Use the same independent Copilot account as the launcher, exclude repository-token and gh-cli fallback authentication, and prevent disabled-home calls from using ambient user state. Keep the signed-in catalog shape unverified unless actually observed and test ambiguous policy and authentication failures with the stub.",
+    "Handle partial cleanup of the private temporary directory. Allow a missing child or fully cleaned, empty private parent to be recreated safely, with a refreshed binding and a clear recovery path for a running session. Never adopt or recursively remove unverified contents, symlinks or replacements. Keep provenance checks portable across macOS Bash 3.2 and Linux, keep scratch out of trusted CLI directories and cover partial cleanup in the existing uninstall or launcher case.",
+    "Give sandboxed test fixtures a validated, writable temporary base beneath the enclosing sandbox's permitted scratch subtree, disjoint from all fixture clones, runtime and completion roots. Use the same binding for creation, wrapper validation and teardown. Do not require the outer Seatbelt profile to allow sibling writes under system /tmp or accept arbitrary inherited paths as production grants."
+  ],
+  "responseSha256": "e98b1bacdf890b80bf3871949349f8225e12243b7aeae214f466fee1b36392b4",
+  "reviews": [
+    {
+      "agent": "antigravity",
+      "commitSha": "c6cbc08d7d469836b2d3fb16d9c17cb07045abfc",
+      "path": ".plans/issue-404/review.md"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "801f83a9be6f0129d8da242a4ace5124a2c0ad6d",
+      "path": ".plans/issue-404/review.md"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "65e853a5e1f177cf53d4e73a32be7208036bc956",
+      "path": ".plans/issue-404/review.md"
+    }
+  ]
+}
