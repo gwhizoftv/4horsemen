@@ -599,13 +599,16 @@ acknowledgement, session or tool events and has no transcript reader, so the
 stall watchdog reads only pane activity; `coord status` reports its hook
 coverage as unverified. Usage analytics and quota recovery are unavailable.
 
-Muse's terminal adapter follows its measured screen (Muse Code 1.4.10). The
+Muse's terminal adapter follows its measured screen (Muse Code 1.4.10+). The
 pane command is the versioned `muse-bin-<version>`. The live composer is the
-last `❯` line above a `─` rule and exactly one status footer that starts with
-the model (`muse-wonder-1.0 · high · …`). A running turn keeps that composer
-painted and shows `◈ Thinking (3s · esc to interrupt)` above it, so coord
-refuses delivery (`muse-turn-chrome`): Enter would steer the running turn.
-Narrow panes shorten or clip that line (`runn… (24s · esc to interrupt)`,
+live `❯` line bounded by a matching-column top rule (plain, labelled or clipped
+in narrow panes) and a closing `─` rule below it, with no dialog or multi-row
+slash menu below and a visible cursor inside the box when cursor metadata is
+present. Status rows below the closing rule (custom, multi-line or hidden) are
+ignored; an indented `─` divider stays inside the draft. A running turn keeps
+that composer painted and shows `◈ Thinking (3s · esc to interrupt)` above it,
+so coord refuses delivery (`muse-turn-chrome`): Enter would steer the running
+turn. Narrow panes shorten or clip that line (`runn… (24s · esc to interrupt)`,
 `◇ Thinking (0s · esc to interr` at 30 columns), so the elapsed timer
 `(…s ·` is what identifies it. The measured placeholder uses foreground RGB
 `103,108,116` (`SGR 38;2;103;108;116`), which counts as empty even when the hint
@@ -616,11 +619,23 @@ after a foreground reset, coord presses Space once to dismiss an unknown
 suggestion. If the input stays nonempty, coord leaves the space in the draft
 and waits (`muse-composer-not-ready`). If the composer changes
 between the first check and the final recapture, delivery defers and decides
-again on the next poll. An unknown screen, including a missing or replaced
-footer, fails closed (`muse-no-prompt`). Delivery
-types the prompt and Enter with no vim prelude. Muse never receives Escape,
-which interrupts a turn, even from configured keys. Explicit owner reminders
-keep bypassing readiness.
+again on the next poll. An unknown screen (missing top/bottom rule, hidden or
+out-of-box cursor, dialog or slash menu below) fails closed (`muse-no-prompt`).
+Delivery types the prompt and Enter with no vim prelude. Muse never receives
+Escape, which interrupts a turn, even from configured keys. Explicit owner
+reminders keep bypassing readiness.
+
+Editor-mode notes for other tmux-driven adapters:
+- **Codex:** automatic text delivery and Space probing require `tmux` 3.6 or
+  later so `#{cursor_shape}` distinguishes Vim NORMAL (`block`) from INSERT
+  (`bar`) without reading the footer; on older tmux versions where `cursor_shape`
+  is empty, new Codex sends defer with `codex-composer-not-ready` (complete
+  pending messages, restarts and `n` owner reminders still work).
+- **Copilot:** `coord install` manages `editorMode: "normal"` in
+  `.github/copilot/settings.local.json` unless already configured; if the owner
+  sets `editorMode: "vim"`, automatic delivery uses a guarded idle `Escape` → `i`
+  prelude before typing (disabling the Space probe and never sending `Escape`
+  mid-turn or via `remind()`).
 
 The launcher passes run-local `--trust-workspace` to load `AGENTS.md` without
 writing persisted trust. It also passes `--disable-sandbox --approval-mode never`

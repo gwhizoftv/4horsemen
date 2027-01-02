@@ -37,7 +37,7 @@ import {
 } from "../src/state.js";
 import { STEP_DEFINITIONS } from "../src/steps.js";
 import type { TerminalAdapter } from "../src/terminal.js";
-import { TmuxController, WAKE_UP_TEXT } from "../src/tmux.js";
+import { TmuxController, WAKE_UP_TEXT, withCursor } from "../src/tmux.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
 import { canonicalBallotPath } from "../src/ballotPublication.js";
 import { applyOwnerAnswer, dropOwnerAgent, setOwnerPause, skipFinalReview } from "../src/ownerControls.js";
@@ -834,7 +834,7 @@ describe("effectful run loop", () => {
     let literalNudges = 0;
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\n", stderr: "" };
-      if (args[0] === "capture-pane") return { exitCode: 0, stdout: "› \n? for shortcuts\n", stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: withCursor("────\n› \n────\n", 1, { shape: "bar" }), stderr: "" };
       if (args[0] === "send-keys" && args.includes("-l")) literalNudges += 1;
       return { exitCode: 0, stdout: "", stderr: "" };
     });

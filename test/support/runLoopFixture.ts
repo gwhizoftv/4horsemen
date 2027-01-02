@@ -10,7 +10,7 @@ import { initialAgentLifecycle, observeAgentLifecycle, readAgentLifecycle } from
 import { createIssueRuntime, issueRuntimePaths } from "../../src/paths.js";
 import { CoordinatorRunLoop } from "../../src/runLoop.js";
 import { cursorsStateSchema, initializeOperationalState, readCursorsState, readStartState, writeCursorsState } from "../../src/state.js";
-import { TmuxController } from "../../src/tmux.js";
+import { TmuxController, withCursor } from "../../src/tmux.js";
 import type { RunLoopDependencies } from "../../src/runLoop.js";
 
 export const roots: string[] = [];
@@ -82,13 +82,28 @@ export const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerge
   return { root, paths };
 };
 
-/** An idle prompt every vendor check accepts, including empty Claude, Antigravity and Codex composers. */
-export const IDLE_PANE = "Antigravity Gemini\n❯ \n> \n› \n? for shortcuts";
+const IDLE_RULE = "─".repeat(40);
+/** An idle prompt with closed boxes for Claude, Antigravity and Codex (cursor on Codex's box for direct Codex fixtures). */
+export const IDLE_PANE = withCursor(
+  `${IDLE_RULE}\n❯ \n${IDLE_RULE}\n${IDLE_RULE}\n> \n${IDLE_RULE}\n${IDLE_RULE}\n› \n${IDLE_RULE}\n`,
+  7,
+  { shape: "bar" }
+);
+const CLAUDE_IDLE_PANE = withCursor(`${IDLE_RULE}\n❯ \n${IDLE_RULE}\n`, 1, { shape: "default" });
+const AGY_IDLE_PANE = withCursor(`${IDLE_RULE}\n> \n${IDLE_RULE}\n`, 1, { shape: "default" });
 /** Measured Muse Code 1.4.10 idle tail: voice-input rule, empty composer, rule and status footer. */
-const MUSE_IDLE_PANE = "── Voice input (alt(option)+v to start) ────\n❯\n────────────────\n  muse-wonder-1.0 · high · /clone · Launch overrides";
+const MUSE_IDLE_PANE = withCursor(
+  "── Voice input (alt(option)+v to start) ────\n❯\n────────────────\n  muse-wonder-1.0 · high · /clone · Launch overrides",
+  1,
+  { shape: "default" }
+);
 
-/** Measured Grok 2.0.25 composer box and footer. */
-const grokBox = (draft: string) => `╭${"─".repeat(40)}╮\n│ ❯ ${draft} │\n╰${"─".repeat(20)} stub · always-approve ─╯\n\n  Shift+Tab:mode  │  Ctrl+x:shortcuts   [unified]`;
+/** Measured Grok 2.0.25 composer box and footer, with a live focused cursor inside the box. */
+const grokBox = (draft: string) => withCursor(
+  `╭${"─".repeat(40)}╮\n│ ❯ ${draft} │\n╰${"─".repeat(20)} stub · always-approve ─╯\n\n  Shift+Tab:mode  │  Ctrl+x:shortcuts   [unified]`,
+  1,
+  { shape: "default" }
+);
 
 export const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencies = {}) => {
   const { paths } = fixture();
@@ -120,8 +135,11 @@ export const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencie
       ui.captures++;
       ui.onCapture?.();
       if (ui.failCapture) throw new Error("capture unavailable");
+      const baseText = ui.text === IDLE_PANE
+        ? (grok ? "" : vendor === "claude" ? CLAUDE_IDLE_PANE : vendor === "antigravity" ? AGY_IDLE_PANE : IDLE_PANE)
+        : ui.text;
       return { exitCode: 0, stdout: ui.captures >= ui.waitAtCapture ? "Usage limit reset · continuing automatically\n❯"
-        : grok ? `${ui.text}\n${grokBox(draft)}` : ui.quiet ? ui.text : `· ${ui.captures}\n${ui.text}`, stderr: "" };
+        : grok ? `${baseText ? `${baseText}\n` : ""}${grokBox(draft)}` : ui.quiet ? baseText : `· ${ui.captures}\n${baseText}`, stderr: "" };
     }
     if (args[0] === "send-keys" && args.includes("-l")) { ui.sends++; draft = args[args.indexOf("-l") + 3]!; ui.sentTexts.push(draft); ui.onSend?.(); }
     if (args[0] === "send-keys" && args.includes("Enter") && ui.sends > 0 && ui.failSubmit) throw new Error("connection lost");

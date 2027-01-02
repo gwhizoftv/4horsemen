@@ -7,7 +7,7 @@ import { install } from "../src/install.js";
 import { mutateAgentLifecycle, observeAgentLifecycle, readAgentLifecycle, recordDisplayEvent } from "../src/agentLifecycle.js";
 import { agentRuntimePaths, createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
 import { CoordinatorRunLoop } from "../src/runLoop.js";
-import { TmuxController } from "../src/tmux.js";
+import { TmuxController, withCursor } from "../src/tmux.js";
 import {
   initializeOperationalState,
   mutateCursorsState,
@@ -504,7 +504,7 @@ describe("ready-driven delivery and stall watchdog", () => {
   });
 
   it.each([
-    { vendor: "codex", chrome: "• Working (3m 2s • esc to interrupt)\n› \n? for shortcuts" }
+    { vendor: "codex", chrome: withCursor("• Working (3m 2s • esc to interrupt)\n────\n› \n────\n", 2, { shape: "bar" }) }
   ])("issue 415: sends each of six actions exactly once to a $vendor turn that never stops", async ({ vendor, chrome }) => {
     const f = safetyFixture(vendor);
     const loop = f.makeLoop();
@@ -666,7 +666,7 @@ describe("ready-driven delivery and stall watchdog", () => {
     const loop = f.makeLoop();
     await loop.runTick();
     expect(f.ui.sends).toBe(1);
-    f.ui.text = `• done\n› ${f.ui.sentTexts[0]}\n? for shortcuts`;
+    f.ui.text = withCursor(`• done\n› ${f.ui.sentTexts[0]}\n\n? for shortcuts`, 1, { shape: "bar" });
     for (let check = 0; check < 3; check++) { f.advance(60_000); await loop.runTick(); }
     expect(f.ui.sends).toBe(1);
     expect(readAgentLifecycle(f.paths).agents.codex!.action!.resentAt).not.toBeNull();

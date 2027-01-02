@@ -756,15 +756,21 @@ For Muse it asks before moving from the former pull default to both.
 Per-agent config controls owner UI:
 
 - `nudgePrelude` — tmux key names sent before the text (Codex default: `i` for
-  vim insert, sent only when its footer shows `Vim: Normal`). Generated Codex
+  vim insert, sent only when tmux reports `cursor_shape` as `block`; automatic
+  Codex delivery requires tmux 3.6 or later so `cursor_shape` is available, and
+  defers new text when the shape is empty or missing). Generated Codex
   launchers disable vim per process; Claude's installed clone-local
-  `editorMode: "normal"` also suppresses its default `a`. An explicit Claude
-  prelude still overrides that default. Without that local setting Claude keeps
-  its legacy vim handling, since vim NORMAL may have no visible indicator. Each
-  entry is one key followed by the prelude gap, so a trailing space such as
-  `"a "` adds no delay. When any prelude key is sent, the typed text starts with
-  a space, so a key that lands in the composer reads `i Read and execute …`
-  rather than running into the prompt
+  `editorMode: "normal"` leaves its automatic prelude empty, while explicit
+  `editorMode: "vim"` in `.claude/settings.local.json` sends an idempotent
+  `Escape` then `i` when idle (never mid-turn). An explicit Claude prelude
+  still overrides that default. Copilot reads `.github/copilot/settings.local.json`
+  and, when `editorMode: "vim"` is set, sends a guarded `Escape` then `i`
+  before new text only when confirmed idle and empty (while `resolveNudgeKeys`
+  and owner reminders keep stripping `Escape`). Each entry is one key followed
+  by the prelude gap, so a trailing space such as `"a "` adds no delay. When any
+  batched prelude key is sent, the typed text starts with a space, so a key
+  that lands in the composer reads `i Read and execute …` rather than running
+  into the prompt
 - `nudgeSubmit` — tmux keys after the text (Claude default: `Escape` then
   `Enter` to leave vim INSERT and dismiss autocomplete; Antigravity, Muse and
   Grok default: `Enter` only — Escape cancels Antigravity, and interrupts a

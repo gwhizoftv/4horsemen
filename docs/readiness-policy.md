@@ -58,8 +58,9 @@ needs neither. If an earlier message to the reviewer was never confirmed, coord 
 for a turn that finishes after it, however unused the session looks. The pane must run the vendor's CLI outside copy mode and show an empty
 prompt with no dialog below it in two captures. In a layout without a box around the
 prompt, any extra row below it could be an unsent draft, even one worded like a footer.
-Claude and Antigravity may therefore show only their one known footer row there, and
-Codex must show its dim placeholder, which disappears once anything is typed.
+Antigravity and Copilot therefore require a closed box, Claude requires a closed box
+or its dim suggestion with no nonblank row below it, and Codex requires a closed box
+or its dim placeholder, which disappears once anything is typed.
 Changed-screen exceptions do not apply here. A failed or incomplete
 inspection only delays the restart: it never counts as an exited CLI. Coord saves the
 attempt, and tmux then replaces the process only if the pane, window and process are
@@ -67,13 +68,17 @@ still the ones it saw. The window is marked with that attempt only once the proc
 been replaced. If tmux refuses, coord tries again at most once a minute and, after five
 minutes, raises an `unobservable` hold.
 
-Below Claude's **closed** prompt box, a custom status line can show token counts
-such as `175.9k↑ 354↓`, a question mark or a branch such as `feature/y/n`.
-Coord still waits for selected or numbered options, permission questions, key
-instructions such as `Ctrl+Enter to confirm` and `↑/↓ Navigate  enter Select`,
-and questions followed by answers such as `Yes, continue` or `Cancel`. Claude's
-usual `shift+tab to cycle` hint is safe. Other status text that looks like a
-control can cause a wait. A question mark by itself cannot identify a dialog.
+Below any agent's **closed** prompt box, custom status lines (single-line, multi-line,
+or hidden) can show arbitrary text, token counts such as `175.9k↑ 354↓`, a question
+mark, or a branch such as `feature/y/n` or `/workspace   main`.
+Coord does not require or positively match status-area text on any agent; it only
+blocks rows below the box that look like a dialog or menu: selected or numbered
+options, permission questions, key instructions such as `Ctrl+Enter to confirm` and
+`↑/↓ Navigate  enter Select`, questions followed by answers such as `Yes, continue` or
+`Cancel`, or two or more adjacent slash-command rows (`/help   Show help`). Built-in
+mode-switch hints (`shift+tab to cycle`, `shift+tab to switch mode`) are safe. Other
+status text that looks like a control can cause a wait; `n` still sends. A question
+mark by itself cannot identify a dialog.
 
 When a specific row blocks a restart, the wait quotes up to 120 characters.
 For prompt text it gives the line within the prompt and up to 40 characters.
@@ -180,22 +185,40 @@ Every automatic send passes these checks, re-read before each key batch:
 
 - the pane gate: pane alive, not in copy mode (`owner-typing`), input enabled,
   and the harness in the foreground;
+- atomic tmux screen and cursor capture (`capture-pane -ep -S -40` chained with
+  `display-message` for `history_size`, `cursor_y`, `cursor_flag` and
+  `cursor_shape`), so a hidden cursor or a cursor outside the live input box
+  refuses Codex, Muse, Copilot and Grok (and blocks isolated selection rows
+  below Claude's box). A malformed cursor line or out-of-range row treats the
+  capture as unavailable (`pane-capture-unavailable`);
 - the vendor prompt checks: trust dialogs, Claude usage-limit screens,
-  Antigravity's verify overlay, a visible prompt after startup, and live turn
-  chrome where an Escape-bearing submit would cancel the turn;
-- vim/INSERT prelude selection, and an empty prompt box for Codex, Antigravity
-  and Claude (an owner draft would be submitted with the prompt). In a boxed
-  Codex prompt, coord excludes the divider just above the footer when it matches
-  the top divider and both start in the `›` marker's column.
+  Antigravity's verify overlay, a visible composer (never footer wording), and
+  live turn chrome above the composer where an Escape-bearing submit or steering
+  Enter would disrupt the turn;
+- status-area-free vim/INSERT prelude selection, and an empty prompt box for
+  Codex, Antigravity, Claude, Muse, Grok and Copilot (an owner draft would be
+  submitted with the prompt). Codex requires a closed box or its dim placeholder
+  for both typing and restarts; its Vim NORMAL mode is detected from tmux
+  `cursor_shape` (`block` sends `i`, `bar` does not, and an empty or missing
+  shape defers new text and Space with `codex-composer-not-ready` because
+  automatic delivery requires tmux 3.6 or later — a complete pending message,
+  restarts and owner reminders still proceed). Claude and Copilot read
+  `editorMode` from their clone-local `settings.local.json`; when set to `"vim"`,
+  automatic delivery sends an idempotent `Escape` then `i` on a confirmed-idle
+  empty composer (never mid-turn, and Copilot reserves send credit only right
+  before typing literal text while `resolveNudgeKeys` and `remind()` keep
+  stripping `Escape`).
 
 Antigravity draws `>` between two rules. That box stays on screen during a turn,
 so it shows where to type, not that the agent is idle. A row above it that starts
 with a braille spinner means a turn is running, whatever text follows, and so
-does a `Thinking…` row above or below it. A menu, choice or question below the box
-blocks, because Enter would answer it. Ordinary status rows there are ignored, and
-so are background-task and subagent rows, whatever command text they quote. The
-older layout without rules needs an empty `>` row, a visible vendor name and no
-such dialog below.
+does a `Thinking…` row above it. Turn chrome is never read below a closed box.
+A dialog, choice, key instruction or multi-row slash menu below the box blocks,
+because Enter would answer it. Ordinary status rows (including hidden or
+multi-line custom status lines) and background-task/subagent rows are ignored.
+The older layout without rules needs an empty `>` row, a visible vendor name
+above it and no dialog below (and is never restarted or used for first review
+pastes).
 
 The vendor's own hint in the box counts as empty: Claude's dim suggestion and
 Antigravity's startup hint, in palette color 103 or, from CLI 1.6.5, bright black
@@ -207,12 +230,14 @@ row with nothing but a rule under it passes. The rule above Claude's prompt can 
 a label.
 
 **Unknown suggestions.** At any automatic handoff, including a resend or a
-relaunch, Claude, Codex, Antigravity, Muse and Grok may show unfamiliar sample
-text. Coord tests it with one uncharged Space only in a recognized, focused
-input with no running turn, dialog or Vim command mode. Claude and Antigravity
-need a closed box. Codex needs a known footer and no choices in the input, even
-when Codex would normally allow a queued message. Muse and Grok need their usual
-composer and footer. The restart check itself never presses a key.
+relaunch, Claude, Codex, Antigravity, Muse, Grok and Copilot may show unfamiliar
+sample text. Coord tests it with one uncharged Space only in a recognized, focused
+input with no running turn, dialog or Vim command mode. Claude, Antigravity and
+Copilot need a closed box (and Copilot/Claude skip Space when `editorMode: "vim"`
+is configured). Codex needs a visible cursor inside the input, a known non-`block`
+cursor shape, no running turn and no dialog or choices. Muse needs its top and
+bottom rules, and Grok needs a known visible cursor inside its closed box. The
+restart check itself never presses a key.
 
 Coord reads the screen up to three times to allow for a delayed repaint.
 Delivery proceeds only if the input clears and stays empty until typing starts.
@@ -228,23 +253,31 @@ creates no hold.
 
 Any other Claude layout is refused unless its prompt is seen to be empty: a bare
 marker, or one with only the dim suggestion, and no indented row under it. A
-permission menu, a shell command or a screen with no prompt marker is refused too.
-With no rule above the prompt, unindented text under an empty first row is read as
-status text, not as a draft.
+permission menu, a shell command or a screen with no `❯` prompt marker is refused
+too (footer mode strings such as `auto mode` or `-- INSERT --` never prove a
+prompt). Below Claude's input, explicit confirmations (choices, key instructions,
+questions with answers, or multi-row slash menus) always block ordinary delivery
+for both new and pending messages; an isolated selection marker such as `❯ main`
+passes while the cursor is inside the box and blocks only if a known cursor is
+hidden or outside the box. With no rule above the prompt, unindented text under
+an empty first row is read as status text, not as a draft.
 
-The live input is the last prompt marker on the screen. An earlier marker is used
-instead only when the last one is part of its draft, or is in an indented status
-row under its box. A blank row or unindented prose between them makes the earlier
-one history. The exception is a lone `›` after a blank row under Codex's unboxed
-prompt: Codex paints its placeholder in an empty prompt, so that is read as a draft
-and refused.
+The live input is the last prompt marker at or above a visible tmux cursor (so a
+status row such as `❯ main` below the box cannot become the input). An earlier
+marker is used instead only when the last one is part of its draft, or is in an
+indented status row under its box. A blank row or unindented prose between them
+makes the earlier one history. The exception is a lone `›` after a blank row under
+Codex's unboxed prompt: Codex paints its placeholder in an empty prompt, so that
+is read as a draft and refused.
 
 If the prompt holds only this action's message, coord presses Enter instead of
-typing it again. Antigravity and Muse must hold the complete current message.
-Outside the Space check above, Claude and Codex match the action ID in their
-input rows. An ID shown in a status line or footer does not count. Outside a
-closed box, Claude's input must start with this action's message. In Codex, nothing under its
-dim placeholder counts as typed, and a dialog below the input blocks Enter.
+typing it again. Pending-prompt detection reads only each vendor's bounded input
+rows (never status rows below the composer); without a box, the input must start
+with this action's message. Antigravity and Muse must hold the complete current
+message, and so must Codex when tmux reports no cursor shape. Outside the Space
+check above, Claude and Codex match the action ID in their bounded input rows. An
+ID shown in a status line or footer never counts. In Codex, nothing under its dim
+placeholder counts as typed, and a dialog below the input blocks Enter.
 
 Muse, Claude and Codex are read once more just before the first key. If the
 message has appeared or gone since, or Codex has entered or left Vim Normal mode,
@@ -262,35 +295,41 @@ literal-text/Enter delivery and delays.
 
 Grok Build (agent id `grok`, or `cursor` in an upgraded workspace) is checked
 before each key. The pane must run a Grok 2.x host and show its closed composer
-box and footer with no running turn. On terminals of 140 columns or more Grok
-opens a sidebar on the left. Coord ignores it, and the composer and footer beside
-it must pass the same checks. If the footer offers `Space:prompt`, the transcript
-has the keyboard. Coord then presses Space if the composer shows only Grok's
-`Build anything` hint, and otherwise waits. Text is typed only into a focused,
-empty composer, or one holding only Grok's own gray italic suggestion, which
-typing replaces.
+box inside the visible viewport with no running turn and no dialog below it
+(custom single-line, multi-line, or hidden footers are all accepted). On terminals
+of 140 columns or more Grok opens a sidebar on the left. Coord strips the sidebar
+divider on the box rows and preserves full-width status and dialog rows below it.
+Focus requires a known, visible tmux cursor inside the box rows; a missing cursor
+is treated as unfocused, so neither text, Enter nor a focusing Space is sent
+without cursor evidence. When a known cursor is hidden or outside the box and the
+composer shows only Grok's `Build anything` hint, coord presses Space to return
+focus and otherwise waits. Text is typed only into a focused, empty composer, or
+one holding only Grok's own gray italic suggestion, which typing replaces.
 The screen is then read again. Enter requires the exact typed message. If this
 delivery's Space test cleared a suggestion, Grok may have kept one leading space.
 Coord accepts it only for that delivery. A Space used to focus the box or sent
 on an earlier poll gives no such allowance. If the same message was already waiting, only Enter is
-sent. Sign-in, trust and permission screens replace the composer, and Enter
-would answer them, so they block both keys. Owner sends skip these checks, but still
-press Space first when only the `Build anything` hint shows, and only Enter when the
-same message is already waiting. A refusal after the text was typed becomes a `delivery-uncertain` hold.
+sent. Sign-in, trust and permission screens replace the composer (or appear as a
+dialog below it), and Enter would answer them, so they block both keys. Owner
+sends skip these checks, but still press Space first when a known cursor is
+unfocused over the `Build anything` hint, and only Enter when the same message
+is already waiting in a focused box. A refusal after the text was typed becomes
+a `delivery-uncertain` hold.
 
 ### Changed CLI screens
 
-A CLI update can change a footer, rule or marker that coord looks for. When the
-hooks show the agent is idle, coord accepts such a screen if the prompt itself is
-still recognizably empty. The evidence is this session's `ready` receipt and
-`Stop`, both after the last send, with healthy hooks and no open tool call. A
-tool, prompt, send or new session clears it, and a replaced session has none
-until it has been sent a prompt.
+A CLI update can change a box rule or prompt marker that coord looks for (custom
+and reworded footers no longer need hook evidence). When the hooks show the agent
+is idle, coord accepts a changed rule or marker if the prompt itself is still
+recognizably empty. The evidence is this session's `ready` receipt and `Stop`,
+both after the last send, with healthy hooks and no open tool call. A tool,
+prompt, send or new session clears it, and a replaced session has none until it
+has been sent a prompt.
 
-This excuses only `antigravity-no-prompt`, `claude-no-prompt` and
-`codex-composer-not-ready`, never in a watchdog resend, and only with the
-vendor's process in the foreground. Drafts, menus, numbered choices, questions,
-rows that say what to press and running turns are still refused. The evidence is read again just before the first key. Such a
+This excuses only `antigravity-no-prompt` and `claude-no-prompt`, never in a
+watchdog resend, and only with the vendor's process in the foreground. Drafts,
+menus, numbered choices, questions, rows that say what to press and running turns
+are still refused. The evidence is read again just before the first key. Such a
 send is journaled with `readiness: "hook-idle"`. This evidence never authorizes a
 send by itself.
 
@@ -376,10 +415,14 @@ Prompt readiness (`PromptBlockedReason`):
 | `antigravity-no-prompt` | splash, no prompt yet, or a menu below the prompt |
 | `antigravity-composer-not-ready` | Antigravity's prompt box still holds other text or changed before delivery |
 | `codex-turn-chrome` | Codex's `Working (… esc to interrupt)` status line is up |
-| `codex-composer-not-ready` | text remained, the layout was unrecognized or the Codex input changed before typing |
+| `codex-composer-not-ready` | text remained, the layout was unrecognized, the cursor was outside the input, tmux reported no cursor shape (`tmux` < 3.6) or the Codex input changed before typing |
 | `muse-turn-chrome` | Muse's busy line with its elapsed timer (`(3s · esc to interrupt)`, possibly shortened or clipped) is up; Enter would steer that turn |
-| `muse-no-prompt` | no Muse composer, or an unknown screen (splash, menu, dialog, missing or replaced status footer) |
+| `muse-no-prompt` | no Muse composer box (top and bottom rules), cursor hidden/outside the box, or a dialog or multi-row slash menu below it |
 | `muse-composer-not-ready` | the Muse composer still holds other text or changed before the final recapture |
+| `copilot-turn-chrome` | a Copilot turn is in flight above the composer |
+| `copilot-no-prompt` | no closed Copilot composer box, cursor hidden/outside the box, or a dialog below it |
+| `copilot-composer-not-ready` | the Copilot composer holds other text or the typed message failed the exact check before Enter |
+| `pane-capture-unavailable` | the pane capture was empty or its tmux cursor metadata was malformed or out of range |
 
 In-flight status words (`Thinking`, `Working`, `Generating`, `Running`) match
 only at the start of a line, after whitespace or a spinner glyph, and only with

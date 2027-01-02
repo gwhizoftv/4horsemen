@@ -16,7 +16,7 @@ import {
   setPaused,
   writeCursorsState
 } from "../src/state.js";
-import { TmuxController } from "../src/tmux.js";
+import { TmuxController, withCursor } from "../src/tmux.js";
 import { writeAgentResponse } from "../src/ballotResponse.js";
 import { applyOwnerAnswer, dropOwnerAgent } from "../src/ownerControls.js";
 import type { ConsensusBallotResponse } from "../src/protocol.js";
@@ -426,7 +426,7 @@ describe("effectful run loop", () => {
     const draft = "private meeting notes";
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\t0", stderr: "" };
-      if (args[0] === "capture-pane") return { exitCode: 0, stdout: `›\n  ${draft}\n? for shortcuts`, stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: withCursor(`›\n  ${draft}\n\n? for shortcuts`, 0, { shape: "bar" }), stderr: "" };
       return { exitCode: 0, stdout: "", stderr: "" };
     });
     const messages: string[] = [];
@@ -629,7 +629,11 @@ describe("effectful run loop", () => {
     let nowMs = Date.now();
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\n", stderr: "" };
-      if (args[0] === "capture-pane") return { exitCode: 0, stdout: `${body}\n\n› ${draft}\n\n  ? for shortcuts`, stderr: "" };
+      if (args[0] === "capture-pane") {
+        const input = draft === "" ? "\u001b[2mAsk Codex to do anything\u001b[0m" : draft;
+        const pane = `${body}\n\n› ${input}\n\n  ? for shortcuts`;
+        return { exitCode: 0, stdout: withCursor(pane, pane.split("\n").findIndex((line) => line.startsWith("›")), { shape: "bar" }), stderr: "" };
+      }
       if (args[0] === "send-keys" && args.includes("-l")) literalNudges += 1;
       return { exitCode: 0, stdout: "", stderr: "" };
     });
