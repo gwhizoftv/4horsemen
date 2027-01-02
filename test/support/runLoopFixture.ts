@@ -10,7 +10,7 @@ import { initialAgentLifecycle, observeAgentLifecycle, readAgentLifecycle } from
 import { createIssueRuntime, issueRuntimePaths } from "../../src/paths.js";
 import { CoordinatorRunLoop } from "../../src/runLoop.js";
 import { cursorsStateSchema, initializeOperationalState, readCursorsState, readStartState, writeCursorsState } from "../../src/state.js";
-import { TmuxController } from "../../src/tmux.js";
+import { TmuxController, withCursor } from "../../src/tmux.js";
 import type { RunLoopDependencies } from "../../src/runLoop.js";
 
 export const roots: string[] = [];
@@ -82,13 +82,18 @@ export const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerge
   return { root, paths };
 };
 
-/** An idle prompt every vendor check accepts, including empty Claude, Antigravity and Codex composers. */
-export const IDLE_PANE = "Antigravity Gemini\n❯ \n> \n› \n? for shortcuts";
+const rule = "─".repeat(40);
+/** An empty Codex box with the cursor in it, as an insert-mode prompt shows it. */
+export const codexBox = (above = "• done", input = "") =>
+  withCursor(`${above}\n${rule}\n› ${input}\n${rule}\n  ? for shortcuts`, above.split("\n").length + 1, { y: 0, visible: true, shape: "bar" });
+/** An idle prompt every vendor check accepts: empty Claude, Antigravity and Codex boxes. */
+export const IDLE_PANE = codexBox(`Antigravity Gemini\n${rule}\n❯ \n${rule}\n${rule}\n> \n${rule}`);
 /** Measured Muse Code 1.4.10 idle tail: voice-input rule, empty composer, rule and status footer. */
 const MUSE_IDLE_PANE = "── Voice input (alt(option)+v to start) ────\n❯\n────────────────\n  muse-wonder-1.0 · high · /clone · Launch overrides";
 
 /** Measured Grok 2.0.25 composer box and footer. */
-const grokBox = (draft: string) => `╭${"─".repeat(40)}╮\n│ ❯ ${draft} │\n╰${"─".repeat(20)} stub · always-approve ─╯\n\n  Shift+Tab:mode  │  Ctrl+x:shortcuts   [unified]`;
+const grokBox = (draft: string) => withCursor(`╭${"─".repeat(40)}╮\n│ ❯ ${draft} │\n╰${"─".repeat(20)} stub · always-approve ─╯\n\n  Shift+Tab:mode  │  Ctrl+x:shortcuts   [unified]`,
+  1, { y: 1, visible: true, shape: "default" });
 
 export const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencies = {}) => {
   const { paths } = fixture();
@@ -104,7 +109,7 @@ export const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencie
   // `quiet: false` repaints a line above the composer on every capture, as a working harness does.
   const grok = vendor === "grok" || vendor === "cursor";
   let draft = "";
-  const ui = { foreground: grok ? "agent-host-2.0." : "harness", busy: false, dead: false, text: vendor === "muse" ? MUSE_IDLE_PANE : IDLE_PANE, quiet: false, failSubmit: false,
+  const ui = { foreground: grok ? "agent-host-2.0." : "harness", busy: false, dead: false, text: vendor === "muse" ? MUSE_IDLE_PANE : grok ? "• done" : IDLE_PANE, quiet: false, failSubmit: false,
     failInspect: false, failCapture: false, waitAtCapture: Infinity, sends: 0, inspections: 0, captures: 0,
     sentTexts: [] as string[],
     onCapture: undefined as (() => void) | undefined, onSend: undefined as (() => void) | undefined };

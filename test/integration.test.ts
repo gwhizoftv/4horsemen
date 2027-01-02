@@ -24,6 +24,7 @@ import {
 import { roundForStep, type InternalOrder, type WorkflowStepId } from "../src/steps.js";
 import type { TerminalAdapter } from "../src/terminal.js";
 import { TmuxController } from "../src/tmux.js";
+import { codexBox } from "./support/runLoopFixture.js";
 
 const agents = ["claude", "codex", "cursor", "antigravity"] as const;
 const activeAfterDrop = ["claude", "codex", "cursor"] as const;
@@ -758,7 +759,7 @@ describe("lifecycle nudge canary", () => {
     });
     let nowMs = Date.parse("2026-08-18T00:00:00.000Z");
     let submittedPrompts = 0;
-    const idle = "› \n? for shortcuts\n";
+    const idle = codexBox();
     let paneText = idle;
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\t0\n", stderr: "" };

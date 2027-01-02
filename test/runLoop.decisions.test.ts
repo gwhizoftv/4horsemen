@@ -46,7 +46,7 @@ import { decide } from "../src/machine.js";
 import { followUpKey } from "../src/githubIssue.js";
 import { createHash, randomUUID } from "node:crypto";
 import { unknownRange } from "./support/plainHistory.js";
-import { actionIdFor, fixture } from "./support/runLoopFixture.js";
+import { actionIdFor, codexBox, fixture } from "./support/runLoopFixture.js";
 
 // These tests decide when a final review may appear; the canary builds its real checkout.
 vi.mock("../src/materializedInputs.js", async (importOriginal) => ({
@@ -834,7 +834,7 @@ describe("effectful run loop", () => {
     let literalNudges = 0;
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\n", stderr: "" };
-      if (args[0] === "capture-pane") return { exitCode: 0, stdout: "› \n? for shortcuts\n", stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: codexBox(), stderr: "" };
       if (args[0] === "send-keys" && args.includes("-l")) literalNudges += 1;
       return { exitCode: 0, stdout: "", stderr: "" };
     });

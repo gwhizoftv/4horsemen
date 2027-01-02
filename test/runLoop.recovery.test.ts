@@ -24,7 +24,7 @@ import { parseClaudeRateLimits, parseCodexRateLimits } from "../src/resourceEvid
 import { resourceBindingPaths } from "../src/paths.js";
 import type { RunLoopDependencies } from "../src/runLoop.js";
 import { randomUUID } from "node:crypto";
-import { roots, actionIdFor, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
+import { roots, actionIdFor, codexBox, IDLE_PANE, safetyFixture } from "./support/runLoopFixture.js";
 
 const QUOTA_BASE = Date.parse("2026-09-22T12:00:00.000Z");
 const hoursFromBase = (hours: number): number => QUOTA_BASE / 1000 + hours * 3600;
@@ -504,7 +504,7 @@ describe("ready-driven delivery and stall watchdog", () => {
   });
 
   it.each([
-    { vendor: "codex", chrome: "• Working (3m 2s • esc to interrupt)\n› \n? for shortcuts" }
+    { vendor: "codex", chrome: codexBox("• Working (3m 2s • esc to interrupt)") }
   ])("issue 415: sends each of six actions exactly once to a $vendor turn that never stops", async ({ vendor, chrome }) => {
     const f = safetyFixture(vendor);
     const loop = f.makeLoop();
@@ -666,7 +666,7 @@ describe("ready-driven delivery and stall watchdog", () => {
     const loop = f.makeLoop();
     await loop.runTick();
     expect(f.ui.sends).toBe(1);
-    f.ui.text = `• done\n› ${f.ui.sentTexts[0]}\n? for shortcuts`;
+    f.ui.text = `• done\n› ${f.ui.sentTexts[0]}\n\n  ? for shortcuts`;
     for (let check = 0; check < 3; check++) { f.advance(60_000); await loop.runTick(); }
     expect(f.ui.sends).toBe(1);
     expect(readAgentLifecycle(f.paths).agents.codex!.action!.resentAt).not.toBeNull();

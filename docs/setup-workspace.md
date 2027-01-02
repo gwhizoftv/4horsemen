@@ -601,8 +601,8 @@ coverage as unverified. Usage analytics and quota recovery are unavailable.
 
 Muse's terminal adapter follows its measured screen (Muse Code 1.4.10). The
 pane command is the versioned `muse-bin-<version>`. The live composer is the
-last `❯` line above a `─` rule and exactly one status footer that starts with
-the model (`muse-wonder-1.0 · high · …`). A running turn keeps that composer
+last `❯` line between two `─` rules that start in its column; the upper one can hold
+a label. The status area below is the owner's, unless it shows a dialog. A running turn keeps that composer
 painted and shows `◈ Thinking (3s · esc to interrupt)` above it, so coord
 refuses delivery (`muse-turn-chrome`): Enter would steer the running turn.
 Narrow panes shorten or clip that line (`runn… (24s · esc to interrupt)`,
@@ -616,8 +616,8 @@ after a foreground reset, coord presses Space once to dismiss an unknown
 suggestion. If the input stays nonempty, coord leaves the space in the draft
 and waits (`muse-composer-not-ready`). If the composer changes
 between the first check and the final recapture, delivery defers and decides
-again on the next poll. An unknown screen, including a missing or replaced
-footer, fails closed (`muse-no-prompt`). Delivery
+again on the next poll. An unknown screen, a dialog below the input or a cursor
+outside it fails closed (`muse-no-prompt`). Delivery
 types the prompt and Enter with no vim prelude. Muse never receives Escape,
 which interrupts a turn, even from configured keys. Explicit owner reminders
 keep bypassing readiness.
@@ -881,6 +881,13 @@ Uninstall removes this default only when coordination created it and it still
 has that value; existing owner settings and later edits are preserved. Codex
 launchers pass `-c tui.vim_mode_default=false` for that process. Reinstall to
 refresh launchers and settings, then restart the agent panes to apply them.
+
+Automatic Codex delivery needs tmux 3.6 or later. Older versions do not report the
+cursor's shape, which is how coord tells Vim NORMAL from insert mode. There, new Codex
+messages wait until the owner sends them with `n`.
+
+Copilot's `.github/copilot/settings.local.json` is handled like Claude's. If either
+says `"editorMode": "vim"`, coord enters insert mode with Escape and `i` before typing.
 
 Grok receives no vim or Escape keys, so its editor mode stays the owner's choice.
 Antigravity has no vim mode.
