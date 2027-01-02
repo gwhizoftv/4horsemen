@@ -1,7 +1,8 @@
 # Plan — issue 404: Copilot onboarding readiness and sandbox execution
 
-Second revision, of `eac36340999b4592053c782770b2feeca9dc349e`. The issue has three independent
-parts, each fixed where the fault is:
+Third revision, of `4e5bb7a948a566d909117f7adf31e5344ac91322`. Only the ownership check on
+Copilot's temporary directory has changed. The issue has three independent parts, each fixed
+where the fault is:
 
 1. **Onboarding** asks the installed Copilot CLI, once, which account is signed in and
    which models it can use. It saves `mai-code-2` only when nothing is configured and the
@@ -30,8 +31,8 @@ On macOS 26 arm64 with Node 26.12.1 and Copilot CLI 1.0.129, signed out, in empt
 | What happens to a saved `auto` model? | In a flat workspace, `coord onboard` exits 2 with only the schema error and never mentions sign-in. It fails at the command's second saved-config read. From reading the code, a nested workspace fails at the first. |
 | Can a test reach a successful onboarding? | Not with a local origin, which always gives a startCompatibility finding. With a GitHub origin that Git's insteadOf setting redirects to a local repository, it exits 0. Today it does so with no model set, which is the bug. |
 | What do a stalled and a missing reader look like? | Synchronously, no exit status and `ETIMEDOUT` or `ENOENT`. Asynchronously, a killed child with no exit code, or `ENOENT`. |
-| Can a directory be told from its replacement? | Yes. Node and `/usr/bin/stat` gave the same inode and creation second, and a directory recreated in the same second had a new inode. |
-| Does the wrapper's ownership step work in Bash 3.2? | Yes, as a prototype. It refused and kept a replacement holding a file, a foreign record and a linked record. In 20 rounds of six parallel commands recreating the directory, none failed. |
+| Can a marker inside the directory survive macOS's cleaning of `/tmp`? | Yes, if it is a symbolic link. The cleaning script deletes only idle regular files and empty directories. Running its two searches without the age limits removed every file and left the link and the directory. |
+| Does the wrapper's ownership step work in Bash 3.2? | Yes, as a prototype. With the contents swapped in place, so that inode and creation time were identical, it refused and kept the file, both with no marker and with another marker. It also kept a foreign record, and finished a setup interrupted between marker and record. In 20 rounds of six parallel commands recreating the directory, none failed. |
 | What does `--add-dir` grant? | File access, and it loads skills and agents from that directory "as trusted configuration" (CLI help). |
 | Can a sandboxed test create a sibling under `/tmp`? | No: `Operation not permitted`. Nested `sandbox-exec` does work. |
 
@@ -153,26 +154,34 @@ Linux reads procfs directly, and only its sandbox check starts a process, with t
   - Add one function that prepares the directory and one that removes it. The name is
     `coord-copilot-<uid>-<16 hex of the clone path's SHA-256>` under the real path of
     `/tmp`.
-  - Preparing writes a record, copilot-tmp, in the clone's .coord/bin folder. It has three
-    lines: a coord marker, the full path, and the directory's inode and creation time in
-    whole seconds. Cleaning `/tmp` cannot remove the record, and Copilot's shell already
-    cannot write there on either platform.
+  - Each time coord creates the directory, it puts a marker in it: a symbolic link named
+    .coord-owner whose target is a new random 128-bit value in hex. The link points at
+    nothing and is only ever read as text. Creating a link fails if one exists, so parallel
+    commands agree on one value.
+  - Preparing then writes a record, copilot-tmp, in the clone's .coord/bin folder. It has
+    three lines: a fixed coord heading, the full path and the marker's value. Cleaning
+    `/tmp` cannot remove the record, and Copilot's shell already cannot write there on
+    either platform.
+  - The directory is coord's only if its marker's value equals the record's. Inode and
+    creation time are never used, so it does not matter if a replacement shares them or the
+    filesystem does not report them.
   - Coord always works out the expected path itself, from the user id, the clone and the
     base. The record only confirms it and never chooses what is used or deleted.
   - Before the record is read, written or deleted, it must pass the checks the neighbouring
     wrappers use: no symbolic link in its path, a regular file, not tracked by Git, and the
-    marker with the expected path. Otherwise launch refuses, uninstall keeps the record and
+    heading with the expected path. Otherwise launch refuses, uninstall keeps the record and
     the directory, and both name the file. A link's target is never touched. If the clone
     itself is being deleted, the record goes with it and the directory is still kept.
   - An existing directory is used only if it is a real directory, owned by this user with
-    mode 0700, and either its inode and creation time match the record or it is empty. A
-    missing or empty one is (re)recorded by writing a temporary file and renaming it.
-    A nonempty replacement is refused, even at the recorded path. Launch names it and says
-    to move it aside.
+    mode 0700, and either its marker matches the record or it is empty. Empty means it holds
+    nothing, or only a well-formed marker, which is what an interrupted setup leaves. A
+    missing or empty one gets a marker if it has none, and its value is recorded by writing
+    a temporary file and renaming it. Anything else is refused, even at the recorded path.
+    Launch names the directory and says to move it aside.
   - Preparing also refuses a path that overlaps the clone, `coordRoot` or `completesRoot`
     in either direction, or that is inside a Git worktree.
-  - Removal needs a trusted record whose inode and creation time match the directory. If the
-    directory is already gone, only the record is removed. Anything else is kept and
+  - Removal needs a trusted record, the same directory checks and a marker that matches. If
+    the directory is already gone, only the record is removed. Anything else is kept and
     reported.
   - `CopilotSandboxPaths` gains `tmp`. The macOS profile allows writes there instead of
     the clone's old temporary folder, and stops a command from removing or replacing the
@@ -190,13 +199,14 @@ Linux reads procfs directly, and only its sandbox check starts a process, with t
     path, and refuses an overlap with the clone or either root. It recreates a missing
     directory with mode 0700, so cleaning does not break a running session. It exits 126
     unless the directory is private, owned by this user and not a link.
-  - It then applies the same ownership rule. If the identity does not match, it lists the
-    directory, reads the record again, and only then refuses contents or records an empty
+  - It then applies the same ownership rule. If the marker does not match, it lists the
+    directory, reads the record again, and only then refuses contents or sets up an empty
     directory. That order lets parallel commands recreate the directory without a lock: a
-    file can only appear after some command has recorded it. Like launch, it replaces only
-    a coord-written record. Launch has already refused a tracked one.
-  - These steps use shell tests, `ls`, `mktemp`, `mv` and `/usr/bin/stat`, with that
-    program's macOS or Linux format.
+    file can only appear after some command has recorded the marker, and every command
+    records the same value. Like launch, it replaces only a coord-written record. Launch has
+    already refused a tracked one.
+  - These steps use shell tests and `ls`, `ln`, `readlink`, `od`, `mktemp` and `mv`, with
+    options that macOS and Linux share.
   - Linux binds the directory after the `/tmp` tmpfs. Both platforms set `TMPDIR` to it.
 - `src/install.ts`
   - `unwireAgentClone` removes the directory and record for Copilot before removing the
@@ -341,9 +351,9 @@ Each case fails today unless marked as a guard.
    the fault depends on Git discovery. Inside the sandbox:
    - `$TMPDIR` is writable and outside the clone, and Git does not resolve it to the
      clone. As a control, a folder inside the clone does resolve to it.
-   - After the directory is deleted from outside, the next command works again. After it is
-     replaced by a private directory holding a file, the next command exits 126 and the
-     file survives.
+   - After the directory is deleted from outside, the next command works again. Then empty
+     it in place, marker included, and add an owner's file. The next command exits 126 and
+     the file survives.
    - A path that differs from the record, and a missing variable, each exit 126.
    - A Node script using the built modules claims and observes a runner, then runs one real
      hook through `runPostComplete` with `runArgv`. The saved row must have a nonempty
@@ -359,10 +369,12 @@ Other files
    each time. The existing healthy case is the guard.
 10. `test/install.uninstall.test.ts`, in the existing Copilot case:
     - Deselection removes the recorded directory and its contents.
-    - Replace the recorded directory with a private one holding an owner's file, leaving the
-      record as it was. Launch preparation refuses it, uninstall keeps and reports it, and
-      the file survives both. With no record the result is the same. An empty directory is
-      accepted.
+    - Empty the recorded directory in place and add an owner's file, leaving the record as
+      it was. This stands for a replacement that got the same inode and creation time, and
+      guarantees both on every host without waiting or relying on inode reuse. Launch
+      preparation refuses it, uninstall keeps and reports it, and the file survives both.
+      Repeat with a marker holding a different value, and with no record. An empty directory
+      is accepted.
     - Make the record a link to an owner's file, then a file tracked by Git. Each time,
       preparation refuses, and uninstall keeps and reports the record, the directory and the
       link's target.
@@ -402,13 +414,15 @@ The implementer runs each changed test file in full, plus `pnpm lint` and
 - **Run the model query in a copied Copilot home.** A copy duplicates any plaintext token.
   A copy without tokens might not find a keychain login, and a signed-out test cannot show
   whether it would. A wrong "not signed in" would block every such owner.
-- **Keep an ownership marker in `/tmp`.** macOS deletes files there after about three idle
-  days, which would leave a directory coord could no longer trust.
+- **Make the marker a regular file.** macOS deletes files in `/tmp` after about three idle
+  days, which would leave a directory coord could no longer trust. It does not delete links.
 - **Record only the path.** The path outlives the directory, so an owner's private directory
-  later placed there could be reused and deleted. The previous revision chose this because it
-  expected the inode to need a lock. The prototype shows it does not.
-- **Record only the inode.** Linux can give a new directory the inode of a deleted one, so
-  the creation time is recorded too.
+  later placed there could be reused and deleted.
+- **Record the inode and creation time.** The previous revision did. Linux can give a new
+  directory the inode of a deleted one, and creation times in whole seconds can match or be
+  missing, so a replacement could pass.
+- **Store the value as an extended attribute.** Node has no call for it, and the command-line
+  tools differ between macOS and Linux.
 - **Use the caller's `TMPDIR` or a folder beside the clone.** On this Mac the first would
   make a 95-byte path, leaving almost no room for Unix socket names. The second puts a
   folder in the owner's project directory.
@@ -435,12 +449,14 @@ The implementer runs each changed test file in full, plus `pnpm lint` and
   would report it. All platform code is in one file, so replacing the reader is local.
 - **Linux is unverified from this machine.** Case 1 compares with the real `ps`, and case 7
   runs the real `bwrap` path on a Linux host.
-- **A filesystem may not report creation times.** Node and `stat` should then both give 0,
-  leaving the inode as the only check. That is unverified. If they disagreed, a directory
-  with contents would be refused, never deleted.
-- **Scratch files can block a launch.** If the record is lost while the directory still holds
-  files, launch refuses until the owner moves them. Coord cannot tell whose they are, so it
-  names the directory instead of guessing.
+- **Scratch files can block a launch or a command.** If the record or the marker is lost while
+  the directory still holds files, coord refuses until the owner moves them. Coord cannot
+  tell whose they are, so it names the directory instead of guessing. A command in Copilot's
+  shell could cause this by deleting only the marker. Emptying the whole directory does not.
+- **A full copy passes.** If someone copies coord's directory, marker included, back to the
+  same path, coord treats the copy as its own.
+- **A Linux host may clean `/tmp` differently.** If its cleaner removes the link but not every
+  file, the result is the same refusal, never a deletion. This was not tested.
 - **Upgrading during a run.** Runner claims still match. An interrupted hook saved by an
   older version will not match, so coord takes the existing path of asking the owner to
   confirm it stopped. A Copilot session still open when its clone is reinstalled lacks the
@@ -464,14 +480,16 @@ Reviews:
 - claude `801f83a9be6f0129d8da242a4ace5124a2c0ad6d`
 - codex `65e853a5e1f177cf53d4e73a32be7208036bc956`
 
-Verification ballots: `ae2dcd853f802d892eadcaf9a325a71c000c4ab4`. Antigravity and claude
-approved. Codex required the six changes below.
+Verification ballots: `ae2dcd853f802d892eadcaf9a325a71c000c4ab4` (round 1) and
+`d56483b2e8bb75779125267e05b68f4adeca01b6` (round 2). Antigravity and claude approved both
+times. Codex required six changes in round 1 and one in round 2.
 
 ### Required changes from verification
 
 | Change | Disposition |
 | --- | --- |
-| [verification-1:codex#1] | Incorporated. The record holds the directory's inode and creation time. Launch, the wrapper and uninstall all refuse a nonempty replacement, and a missing directory is recreated and recorded again. Cases 7 and 10 replace a recorded directory and check that the owner's file survives. |
+| [verification-2:codex#1] | Incorporated. A random value made at each creation replaces inode and creation time. Launch, the wrapper and uninstall all require the directory's marker to match the protected record, and only a missing or empty directory is set up again. Cases 7 and 10 swap the contents in place, which guarantees an identical inode and creation time on every host. An unavailable creation time needs no case, because coord never reads it. |
+| [verification-1:codex#1] | Incorporated, and strengthened by the row above. The record is tied to the directory coord created, not to its path. Launch, the wrapper and uninstall all refuse a nonempty replacement, and a missing directory is recreated and recorded again. Cases 7 and 10. |
 | [verification-1:codex#2] | Incorporated. The record gets the neighbouring wrappers' link, file-type, tracked-file and content checks before any use, and the expected path and base never come from it. Untrusted records and their targets are kept and reported. Case 10 covers a linked and a tracked record. |
 | [verification-1:codex#3] | Incorporated. The schema error stays, followed by the model and sign-in remedies, with no install and no default. A flat workspace fails at a later read than the one cited, so both reads are covered. Case 3 tests both layouts. |
 | [verification-1:codex#4] | Incorporated. Case 5 runs the real command against an unreachable loopback provider before the successful retry. Its origin had to change too, because the fixture's local origin blocks success on its own. |
@@ -521,7 +539,7 @@ approved. Codex required the six changes below.
 | antigravity, Claude 7 (`--add-dir`, overlap) | Incorporated, as in antigravity 5. |
 | antigravity, scope note on renaming `isGitWorktree` | Incorporated. The name stays and only its body changes, so the branch source and the plain-clone test helper leave the file map. |
 | codex 1 (unchecked registration) | Incorporated, as in antigravity 2. |
-| codex 5 (ownership before cleanup) | Incorporated in full. The record identifies the directory by inode and creation time, which the previous revision had rejected. Case 10 uses an unrelated directory at the recorded path. |
+| codex 5 (ownership before cleanup) | Incorporated. The record identifies the directory by a random value made when coord created it, which is stronger than the inode the finding suggested. Case 10 puts unrelated contents at the recorded path. |
 | codex 6 (trusted configuration) | Incorporated, as in antigravity 5. |
 | codex 7 (test location) | Incorporated, as in codex change 8. |
 | codex 8 (post-complete in the wrapper) | Incorporated, as in antigravity 8. |
