@@ -3,7 +3,7 @@ import { prepareDependencies } from "./dependencyInstall.js";
 import { chooseProjectChecks, NO_CHECKS } from "./projectChecks.js";
 import { spawn } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -12,7 +12,8 @@ import { readAction } from "./action.js";
 import { guardVendorSchema, handleAgentEvent, lifecycleVendorSchema } from "./agentEvent.js";
 import { assertCopilotHookExclusivity, assertCopilotLaunchReady } from "./copilotSandbox.js";
 import { readCodexQuota, setUpCodexQuota, type CodexQuotaReader } from "./codexQuota.js";
-import { agentCodexHome, copilotConfiguredModel, type GrokHost } from "./agentTrust.js";
+import { agentCodexHome, copilotConfiguredModel, isConcreteCopilotModel, type GrokHost } from "./agentTrust.js";
+import { checkCopilotReadiness, readCopilotAccess, type CopilotAccessReader } from "./copilotAccess.js";
 import { assertGrokLaunchReady, checkGrokHost, prepareGrokProfile } from "./grokSandbox.js";
 import { guardShellRequest, recordContainmentProbe, reusableGuards, shellGuardResponse } from "./shellGuard.js";
 import { buildAnalytics, finalReviewForRun, renderAnalytics, renderElections, renderFinalReviews, type FinalReviewAnalytics } from "./analytics.js";
@@ -44,6 +45,7 @@ import {
   runsGrokLauncher,
   effectOptions,
   settingsForOrigin,
+  prepareCopilotTmp,
   writeCopilotMacSandboxProfile
 } from "./setupWorkspace.js";
 import { sha256 } from "./hash.js";
@@ -52,7 +54,7 @@ import { outstandingHooks } from "./postComplete.js";
 import { assertRequiredArtifact, renderHookScope, resolveHookBinding, resolveWorkspaceConfig, runVerifyPhase, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectOutgoingChanges, inspectStagedChanges } from "./changeClassification.js";
 import { hookVerificationRecorder } from "./verificationLog.js";
-import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
+import { DEFAULT_AGENTS, install, onboard, packageVersion, savedGitHubAccount, SavedConfigError, readPreviousConfig, readDeclaration, uninstall } from "./install.js";
 import { setImmediate as nextTurn, setTimeout as wait } from "node:timers/promises";
 import { checkLaunchPins } from "./verificationEnvironment.js";
 import { awaitHandover, claimRunner, claimSessionChange, claimWorkspace, currentRunner, deadRunners, liveRunners, Occupied, openRunnerLog, followRunner, ownsConsole, stopRunner, stoppedConsole, type RunnerRecord } from "./coordinatorRunner.js";
@@ -151,6 +153,7 @@ type StartedEffects = { cleanup: () => Promise<void>; opened?: OpenOwnerAgentCli
 
 export type CliDependencies = {
   codexQuota?: CodexQuotaReader;
+  copilotAccess?: CopilotAccessReader;
   remoteReply?: (url: string) => void;
   remoteRegistration?: (run: RemoteRun) => void;
   io?: Partial<CliIo>;
@@ -162,6 +165,8 @@ export type CliDependencies = {
   home?: string | null;
   /** Test override for the temporary directories Grok's sandbox leaves writable. */
   grokTempRoots?: readonly string[];
+  /** Test override for the directory that holds Copilot's temporary directories. */
+  copilotTempBase?: string;
   makeRunLoop?: (paths: IssueRuntimePaths) => CliRunLoop;
   startEffects?: (input: {
     paths: IssueRuntimePaths;
@@ -224,6 +229,10 @@ const AGENT_VERSION_TIMEOUT_MS = 5_000;
 const launcherLibrary = resolve(coordinatorSourceRoot, "scripts/lib/launcher.sh");
 const maintenanceSetup = 'set -euo pipefail\n. "$1"\nlauncher_environment "$2" "$3" "$(dirname "$1")/node-runtime.sh" >/dev/null\n' +
   'if [[ -n "$coord_agent_node" ]]; then export PATH="$(dirname "$coord_agent_node"):$PATH"; fi\n';
+/** Finds Copilot as its launcher does. Only Copilot itself gets the replacement home; see CopilotAccessInput. */
+export const copilotProbeLaunch: [string, ...string[]] = ["bash", "-c",
+  maintenanceSetup + 'if [[ -n "$4" ]]; then export HOME="$4" COPILOT_HOME="$4"; fi\nshift 4\nexec "${coord_agent_cmd[@]}" "$@"',
+  "coord-agent-maintenance", launcherLibrary, "copilot", "copilot"];
 
 /** Fresh-start only: share the launcher's Node/PATH setup, without starting a pane. */
 const updateAgentVersions = async (
@@ -921,7 +930,6 @@ const prepareGrokLaunch = (requestedClone: string, io: CliIo, host: GrokHost): s
   return [`profile=${prepareGrokProfile({ paths, agent: agent.id, clone, host })}`, ...launchSettings(agent), ""].join("\n");
 };
 
-const COPILOT_MODEL_PATTERN = /^[A-Za-z0-9][^\s\p{Cc}]*$/u;
 const COPILOT_DISALLOWED_SHELLS = new Set([
   "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh", "pwsh", "powershell", "cmd",
   "env", "sudo", "su", "xargs", "find", "git", "coord", "gh"
@@ -932,8 +940,8 @@ const resolveConcreteCopilotModel = (
   home: string | null | undefined,
   env: NodeJS.ProcessEnv
 ): string => {
-  const candidate = agent.model ?? copilotConfiguredModel(home, env);
-  if (!candidate || candidate.toLowerCase() === "auto" || !COPILOT_MODEL_PATTERN.test(candidate)) {
+  const candidate = agent.model ?? copilotConfiguredModel(home, env)?.model;
+  if (!isConcreteCopilotModel(candidate)) {
     throw new Error(
       `Copilot requires a concrete model id before starting an issue (got ${candidate ? JSON.stringify(candidate) : "none"}). ` +
         "Set agents[].model in workspace config.json, COPILOT_MODEL, or `model` in $COPILOT_HOME/settings.json " +
@@ -941,6 +949,14 @@ const resolveConcreteCopilotModel = (
     );
   }
   return candidate;
+};
+
+/** The model in a workspace config that failed validation, if it can still be read. */
+const savedCopilotModel = (configPath: string): unknown => {
+  try {
+    const { agents } = JSON.parse(readFileSync(configPath, "utf8")) as { agents?: { id?: unknown; model?: unknown }[] };
+    return agents?.find(agent => agent.id === "copilot")?.model;
+  } catch { return undefined; }
 };
 
 const declaredCopilotShellExecutables = (start: ReturnType<typeof readStartState>): string[] => {
@@ -973,7 +989,7 @@ const declaredCopilotShellExecutables = (start: ReturnType<typeof readStartState
  * managed wrappers/launcher, host OS sandbox and frozen model. Emit starting
  * settings, canonical issue sandbox paths and sanitized verification executables.
  */
-const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
+const prepareCopilotLaunch = (requestedClone: string, io: CliIo, tempBase?: string): string => {
   const clone = realpathSync(requestedClone);
   const configPath = localConfigGet(clone, WORKSPACE_CONFIG_KEY);
   if (configPath === null || worktreeRoot(clone) !== clone) {
@@ -1025,7 +1041,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
   if (runtimeRoot !== undefined && (resolve(complete!) !== expected.completeDir || resolve(responses!) !== expected.responsesDir)) {
     throw new Error(`The supplied locations do not match the saved state of issue ${issue}.`);
   }
-  if (!agent.model || agent.model.toLowerCase() === "auto" || !COPILOT_MODEL_PATTERN.test(agent.model)) {
+  if (!isConcreteCopilotModel(agent.model)) {
     throw new Error(`Issue ${issue} does not have a valid frozen concrete model for Copilot.`);
   }
   assertCopilotLaunchReady({ paths, agent, baseBranch: start.baseBranch, env: io.env });
@@ -1033,10 +1049,9 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
   const full = withStoredMailbox(paths);
   const runtime = agentRuntimePaths(full, agent.id);
   const launcherPath = canonical(resolve(clone, agent.launcher));
+  const roots = { clone, coordRoot: canonical(full.coordRoot), completesRoot: canonical(full.completesRoot) };
   const sandboxPaths = {
-    clone,
-    coordRoot: canonical(full.coordRoot),
-    completesRoot: canonical(full.completesRoot),
+    ...roots,
     workspaceConfig: canonical(workspace.configPath),
     issueRoot: canonical(full.issueRoot),
     agentDir: canonical(runtime.root),
@@ -1044,9 +1059,9 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     worktrees: canonical(join(full.issueRoot, "worktrees")),
     responses: canonical(runtime.responsesDir),
     drop: canonical(runtime.completeDir),
+    tmp: prepareCopilotTmp({ ...roots, base: tempBase }),
     launcher: agent.launcher
   };
-  mkdirSync(join(clone, ".coord", "tmp"), { recursive: true, mode: 0o700 });
   const sandboxProfile = process.platform === "darwin"
     ? canonical(writeCopilotMacSandboxProfile(clone, sandboxPaths))
     : "";
@@ -1062,6 +1077,7 @@ const prepareCopilotLaunch = (requestedClone: string, io: CliIo): string => {
     `worktrees=${sandboxPaths.worktrees}`,
     `responses=${sandboxPaths.responses}`,
     `drop=${sandboxPaths.drop}`,
+    `tmp=${sandboxPaths.tmp}`,
     `launcher=${launcherPath}`,
     ...(sandboxProfile ? [`sandbox_profile=${sandboxProfile}`] : []),
     ...declaredCopilotShellExecutables(start).map((cmd) => `allow_shell=${cmd}`)
@@ -1577,6 +1593,15 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       }
     }
     return settings;
+  };
+  const checkCopilot = (configPath: string, model: unknown) => {
+    io.stdout("Checking Copilot's sign-in and model access...\n");
+    return checkCopilotReadiness({
+      ...(model === undefined ? {} : { saved: { model, source: configPath } }),
+      home: dependencies.home,
+      env: io.env,
+      read: () => (dependencies.copilotAccess ?? readCopilotAccess)({ launch: copilotProbeLaunch, home: dependencies.home, env: io.env })
+    });
   };
   const interactive = dependencies.interactive ?? defaultInteractive;
 
@@ -2730,21 +2755,34 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       if (agents.length === 0) throw new Error("--agents requires at least one agent id.");
       const profile = workflowProfile(parsed.flags.get("profile") ?? "consensus");
       // Explicit, then saved (install carries it forward), then asked: verified before any effect.
-      const saved = savedGitHubAccount(resolve(io.cwd, parsed.positionals[0] as string),
-        parsed.flags.has("coord-runtime") ? resolve(io.cwd, requireFlag(parsed, "coord-runtime")) : undefined);
+      let saved: ReturnType<typeof savedGitHubAccount>;
+      try {
+        saved = savedGitHubAccount(resolve(io.cwd, parsed.positionals[0] as string),
+          parsed.flags.has("coord-runtime") ? resolve(io.cwd, requireFlag(parsed, "coord-runtime")) : undefined);
+        readPreviousConfig(resolve(saved.coordRoot, "config.json"));
+      } catch (error) {
+        if (!(error instanceof SavedConfigError) || !agents.includes("copilot")) throw error;
+        // Nothing can be installed from this file, but report Copilot's other problems with it.
+        const { findings } = await checkCopilot(error.configPath, savedCopilotModel(error.configPath));
+        throw new Error([error.message, ...findings.map(row => `${row.message}\n  fix: ${row.remediation}`)].join("\n"), { cause: error });
+      }
       const { productRoot, config: savedChecks } = saved;
       const githubAccount = parsed.flags.get("github-account") ?? saved.account ?? await chooseOnboardAccount();
       const githubProfile = githubAccount === undefined ? undefined : await verifyInstallAccount(githubAccount, productRoot, undefined);
       const baseBranch = await resolveInstallBaseBranch(productRoot, undefined, githubAccount, parsed.flags.get("base-branch"));
-      readPreviousConfig(resolve(saved.coordRoot, "config.json"));
       const checkDeclaration = parsed.flags.has("declare") ? readDeclaration(resolve(io.cwd, requireFlag(parsed, "declare"))) : null;
       const canSelectChecks = dependencies.ask !== undefined ||
         (process.env.VITEST === undefined && process.stdin.isTTY === true && process.stdout.isTTY === true);
       const origin = localConfigGet(productRoot, "remote.origin.url");
       const selection = await chooseProjectChecks(productRoot, checkDeclaration, settingsForOrigin(savedChecks, origin),
         canSelectChecks ? { choose, ask: dependencies.ask ?? defaultAsk, print: io.stdout } : undefined, agents);
+      const agentSettings = await reviewAgentSettings(parsed, agents, savedChecks);
+      const copilot = agents.includes("copilot")
+        ? await checkCopilot(saved.configPath, savedChecks?.agents.find(agent => agent.id === "copilot")?.model) : undefined;
+      if (copilot?.defaultModel) agentSettings.copilotModel = copilot.defaultModel;
       const result = setup.onboard({
-        agentSettings: await reviewAgentSettings(parsed, agents, savedChecks),
+        agentSettings,
+        copilotFindings: copilot?.findings,
         ownerUi,
         terminalProfiles: !flagIsSet(parsed, "no-terminal-profiles"),
         terminalProfileHost: dependencies.terminalProfileHost,
@@ -2765,9 +2803,12 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
           : {}),
         ...(parsed.flags.has("clone-root") ? { cloneRoot: resolve(io.cwd, requireFlag(parsed, "clone-root")) } : {}),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        copilotTempBase: dependencies.copilotTempBase,
         env: io.env,
         log: io.stdout
       });
+      if (copilot?.model) io.stdout(`Copilot model: ${copilot.model.model} (from ${copilot.model.source})\n`);
+      else if (copilot?.defaultModel) io.stdout(`Copilot model: ${copilot.defaultModel} (coord default, saved in ${saved.configPath})\n`);
       (result.doctor.exitCode === 0 ? io.stdout : io.stderr)(renderDoctorReport(result.doctor));
       if (githubAccount === undefined) {
         io.stdout("No GitHub account selected; gh and git use ambient credentials. Select one with --github-account <login>.\n");
@@ -2834,6 +2875,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         bootstrap: flagIsSet(parsed, "bootstrap-coordination"),
         dryRun: flagIsSet(parsed, "dry-run"),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        copilotTempBase: dependencies.copilotTempBase,
         env: io.env,
         log: io.stdout
       });
@@ -2854,6 +2896,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
         force: flagIsSet(parsed, "force"),
         dryRun: flagIsSet(parsed, "dry-run"),
         ...(dependencies.home === undefined ? {} : { home: dependencies.home }),
+        copilotTempBase: dependencies.copilotTempBase,
         env: io.env,
         log: io.stdout
       });
@@ -2907,7 +2950,7 @@ export const runCli = async (argv: readonly string[], dependencies: CliDependenc
       // Called by the generated Copilot launcher, never by owners.
       allowedFlags(parsed, ["clone"]);
       if (parsed.positionals.length !== 0) throw new Error("copilot-launch takes no positional arguments.");
-      io.stdout(prepareCopilotLaunch(resolve(io.cwd, requireFlag(parsed, "clone")), io));
+      io.stdout(prepareCopilotLaunch(resolve(io.cwd, requireFlag(parsed, "clone")), io, dependencies.copilotTempBase));
       return 0;
     }
 

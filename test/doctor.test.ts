@@ -1,3 +1,5 @@
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { existsSync, linkSync, mkdirSync, statSync, chmodSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +23,10 @@ import {
   passingVerify,
   type LocalProduct
 } from "./support/workspaceFixture.js";
+
+// macOS will not start a sandbox inside one that denies anything, as Copilot's own shell does.
+const insideSandbox = childProcess.spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], { encoding: "utf8" })
+  .stderr?.includes("sandbox_apply") === true;
 
 const fixtures: TempDirectory[] = [];
 afterEach(() => {
@@ -464,7 +470,7 @@ describe("coord doctor — broken clones and configs", () => {
     expect(report(fixture).findings.map((item) => item.code)).toContain(DOCTOR_CODES.hooks);
   });
 
-  it("checks Copilot CLI availability, offline login state, hook conflicts, and enforcement wrapper integrity", () => {
+  it.skipIf(insideSandbox)("checks Copilot CLI availability, offline login state, hook conflicts, and enforcement wrapper integrity", () => {
     const { fixture, clone } = installed(undefined, ["copilot"]);
     const opts = effectOptions(() => undefined, false);
     writeGhWrapper({ installRoot: repoRoot, clone, options: opts });
@@ -537,6 +543,23 @@ describe("coord doctor — broken clones and configs", () => {
     expect(withToken.exitCode).toBe(0);
     expect(withToken.findings).toEqual([]);
     expect(withToken.warnings).toEqual([]);
+
+    // A process reader that fails inside the sandbox, or prints nothing on both sides, is not proof that it works.
+    const runReal = childProcess.spawnSync;
+    for (const status of [1, 0]) {
+      const probe = vi.spyOn(childProcess, "spawnSync").mockImplementation(((command: string, args: string[], spawnOptions: object) =>
+        [command, ...args].some((value) => value === "/usr/bin/perl" || value === "/proc/sys/kernel/random/boot_id")
+          ? { status, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) } : runReal(command, args, spawnOptions)) as never);
+      syncBuiltinESMExports();
+      try {
+        const unreadable = doctor({ coordRoot: fixture.coordRoot, productRoot: fixture.productRoot, home, env: { ...baseEnv, COPILOT_GITHUB_TOKEN: "ghu_copilot_token" } });
+        expect(unreadable.findings).toEqual([expect.objectContaining({ code: DOCTOR_CODES.toolchain, subject: "copilot",
+          message: expect.stringMatching(/Process identification is unavailable inside Copilot's sandbox.*claims and tests would fail/) })]);
+      } finally {
+        probe.mockRestore();
+        syncBuiltinESMExports();
+      }
+    }
 
     // 7. Foreign preToolUse handler in .github/copilot/settings.local.json reports DOCTOR_CODES.lifecycleHooks.
     const copilotSettings = join(clone, ".github/copilot/settings.local.json");

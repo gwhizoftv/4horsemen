@@ -119,12 +119,17 @@ export const localConfigUnset = (clone: string, key: string): void => {
   }
 };
 
-export const isGitWorktree = (path: string): boolean =>
-  git(path, "rev-parse", "--is-inside-work-tree").stdout.trim() === "true";
-
 export const worktreeRoot = (path: string): string | null => {
   const result = git(path, "rev-parse", "--show-toplevel");
   return result.exitCode === 0 ? result.stdout.trim() : null;
+};
+
+/** True only for the root of a worktree, never for a folder inside one. */
+export const isGitWorktree = (path: string): boolean => {
+  // Linked worktrees have a gitfile, so any entry will do.
+  if (!lstatSync(join(path, ".git"), { throwIfNoEntry: false })) return false;
+  const root = worktreeRoot(path);
+  return root !== null && realpathSync(root) === realpathSync(path);
 };
 
 export const gitDir = (clone: string): string => gitOrThrow(clone, "rev-parse", "--absolute-git-dir");

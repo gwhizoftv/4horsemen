@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { sha256 } from "./hash.js";
@@ -33,6 +33,7 @@ import {
 } from "./githubAuth.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { assertNoSymlink, isPathInside } from "./paths.js";
+import { parseProcess, processReaderArgv, readProcess } from "./processIdentity.js";
 import { DEFAULT_CLONE_IGNORES, IGNORE_BLOCK_MARKERS, writeManagedIgnoreFile, clearManagedIgnoreFile } from "./productIgnore.js";
 import {
   atomicWriteJson,
@@ -204,6 +205,8 @@ export type AgentSettingChoices = {
   reviewed: AgentConfig[] | null;
   codexQuota?: AgentConfig["codexQuota"];
   museDelivery?: "pull" | "both";
+  /** Coord's default for Copilot, checked against the account. Never replaces a saved model. */
+  copilotModel?: string;
 };
 
 const settingGroups = {
@@ -239,6 +242,8 @@ function agentSettings(input: WorkspaceConfigInput, agent: AgentConfig, saved?: 
     let value = agent[key];
     if (key === "codexQuota" && agent.id === "codex" && input.agentSettings?.codexQuota !== undefined) {
       value = input.agentSettings.codexQuota;
+    } else if (key === "model" && agent.id === "copilot" && old === undefined) {
+      value = input.agentSettings?.copilotModel ?? value;
     } else if (key === "delivery" && agent.id === "muse" && old === "pull") {
       value = input.agentSettings?.museDelivery ?? "pull";
       if (!input.agentSettings?.museDelivery) input.log?.("[WARN] Muse keeps pull (possibly an old default). Set delivery to both to allow automatic typing.\n");
@@ -1070,7 +1075,108 @@ export type CopilotSandboxPaths = {
   worktrees: string;
   responses: string;
   drop: string;
+  /** Copilot's TMPDIR; see prepareCopilotTmp. */
+  tmp: string;
   launcher?: string;
+};
+
+// Copilot's commands get a temporary directory of their own, outside every Git
+// worktree, so that a tool or test run there cannot find the clone's .git. The
+// name alone proves nothing: a later directory could take it. So each time coord
+// creates the directory it puts a random value in a link inside, and records
+// that value in the clone, where Copilot's commands cannot write. macOS removes
+// idle files from /tmp but not links. The copilot-bash template in
+// scripts/lib/launcher.sh reads and repairs the same two files.
+export const COPILOT_TMP_RECORD_RELATIVE_PATH = ".coord/bin/copilot-tmp";
+const COPILOT_TMP_HEADING = "# coord-managed-copilot-tmp";
+const COPILOT_TMP_MARKER = ".coord-owner";
+const COPILOT_TMP_VALUE = /^[0-9a-f]{32}$/;
+
+const copilotTmpPath = (clone: string, base = "/tmp"): string =>
+  join(realpathSync(base), `coord-copilot-${process.geteuid?.()}-${sha256(realpathSync(clone)).slice(0, 16)}`);
+
+/** The value recorded for this clone's directory, or null without a record. Throws if coord did not write it. */
+const readCopilotTmpRecord = (clone: string, tmp: string, tracked: TrackedLookup): string | null => {
+  const path = join(clone, COPILOT_TMP_RECORD_RELATIVE_PATH);
+  assertNoSymlink(clone, path);
+  if (tracked(path)) throw new Error(`Git tracks ${path}. Remove it from Git so coord can manage Copilot's temporary directory.`);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const [heading, recorded, value, ...rest] = stat.isFile() ? readFileSync(path, "utf8").split("\n") : [];
+  if (heading !== COPILOT_TMP_HEADING || recorded !== tmp || !COPILOT_TMP_VALUE.test(value ?? "") || rest.join("") !== "") {
+    throw new Error(`${path} was not written by coord for ${tmp}, or was edited. Move it aside and retry.`);
+  }
+  return value!;
+};
+
+const readCopilotTmpMarker = (tmp: string): string | null => {
+  const link = join(tmp, COPILOT_TMP_MARKER);
+  if (!lstatSync(link, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+  const value = readlinkSync(link);
+  return COPILOT_TMP_VALUE.test(value) ? value : null;
+};
+
+const isPrivateDirectory = (path: string): boolean => {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  return !!stat?.isDirectory() && stat.uid === process.geteuid?.() && (stat.mode & 0o7777) === 0o700;
+};
+
+/** Create or check Copilot's temporary directory and return its path. */
+export const prepareCopilotTmp = (
+  input: { clone: string; coordRoot: string; completesRoot: string; base?: string }
+): string => {
+  const { clone } = input;
+  const tmp = copilotTmpPath(clone, input.base);
+  const overlap = [clone, input.coordRoot, input.completesRoot].find((root) => isPathInside(root, tmp) || isPathInside(tmp, root));
+  if (overlap !== undefined) throw new Error(`Copilot's temporary directory ${tmp} overlaps ${overlap}.`);
+  if (worktreeRoot(dirname(tmp)) !== null) throw new Error(`Copilot's temporary directory ${tmp} would be inside a Git worktree.`);
+  const tracked = trackedLookup(clone);
+  const owned = (): boolean => {
+    const recorded = readCopilotTmpRecord(clone, tmp, tracked);
+    return recorded !== null && recorded === readCopilotTmpMarker(tmp);
+  };
+  owned(); // Refuse an untrusted record before creating anything.
+  mkdirSync(tmp, { recursive: true, mode: 0o700 });
+  if (!isPrivateDirectory(tmp)) {
+    throw new Error(`Copilot's temporary directory ${tmp} is not a private directory (mode 0700) owned by this user. Move it aside and retry.`);
+  }
+  if (owned()) return tmp;
+  // Look before reading the record again. A command may be setting it up too.
+  const contents = readdirSync(tmp);
+  if (owned()) return tmp;
+  if (contents.some((name) => name !== COPILOT_TMP_MARKER) || (contents.length > 0 && readCopilotTmpMarker(tmp) === null)) {
+    throw new Error(`Copilot's temporary directory ${tmp} holds files that coord cannot show are its own, so they were left alone. Move it aside and retry.`);
+  }
+  try { symlinkSync(randomBytes(16).toString("hex"), join(tmp, COPILOT_TMP_MARKER)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  const record = join(clone, COPILOT_TMP_RECORD_RELATIVE_PATH), staged = `${record}.${randomUUID()}.tmp`;
+  mkdirSync(dirname(record), { recursive: true, mode: 0o755 });
+  writeFileSync(staged, [COPILOT_TMP_HEADING, tmp, readCopilotTmpMarker(tmp), ""].join("\n"), { flag: "wx", mode: 0o600 });
+  try { renameSync(staged, record); }
+  finally { rmSync(staged, { force: true }); }
+  return tmp;
+};
+
+/** Remove the directory coord created and its record. Returns what was kept, or null. */
+export const removeCopilotTmp = (
+  clone: string, options: EffectOptions, tracked: TrackedLookup = trackedLookup(clone), base?: string
+): string | null => {
+  const record = join(clone, COPILOT_TMP_RECORD_RELATIVE_PATH), tmp = copilotTmpPath(clone, base);
+  const exists = lstatSync(tmp, { throwIfNoEntry: false }) !== undefined;
+  let recorded: string | null;
+  try { recorded = readCopilotTmpRecord(clone, tmp, tracked); }
+  catch { return `${record} is tracked, edited or unverifiable, so it ${exists ? `and ${tmp} were` : "was"} left in place`; }
+  if (exists && (recorded === null || !isPrivateDirectory(tmp) || readCopilotTmpMarker(tmp) !== recorded)) {
+    return `${tmp} could not be verified as coord's own and was left in place`;
+  }
+  if (recorded === null) return null;
+  try {
+    act(options, `remove Copilot temporary directory ${tmp}`, () => rmSync(tmp, { recursive: true, force: true }));
+    act(options, `remove ${record}`, () => rmSync(record, { force: true }));
+  } catch (error) {
+    return `${tmp} could not be removed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  return null;
 };
 
 const seatbeltString = (value: string): string => {
@@ -1081,7 +1187,6 @@ const seatbeltString = (value: string): string => {
 };
 
 export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): string => {
-  const cloneTmp = join(paths.clone, ".coord", "tmp");
   const launcherPath = resolve(paths.clone, paths.launcher ?? "start-copilot.sh");
   const protectedPaths = [
     join(paths.clone, ".coord", "bin"),
@@ -1090,7 +1195,7 @@ export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): stri
     launcherPath,
     join(paths.clone, ".git", "hooks")
   ];
-  const protectedAncestors = new Set<string>();
+  const protectedAncestors = new Set<string>([paths.tmp]);
   for (const target of protectedPaths) {
     let dir = dirname(target);
     while (dir !== paths.clone && isPathInside(paths.clone, dir)) {
@@ -1109,7 +1214,7 @@ export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): stri
     `  (subpath ${seatbeltString(paths.clone)})`,
     `  (subpath ${seatbeltString(paths.responses)})`,
     `  (subpath ${seatbeltString(paths.drop)})`,
-    `  (subpath ${seatbeltString(cloneTmp)})`,
+    `  (subpath ${seatbeltString(paths.tmp)})`,
     `  (literal "/dev/null")`,
     `  (literal "/dev/tty")`,
     `  (regex #"^/dev/fd/"))`,
@@ -1174,7 +1279,6 @@ export const writeCopilotMacSandboxProfile = (
   const existing = assertManagedCopilotMacSandboxProfile(clone, tracked);
   const text = renderCopilotMacSandboxProfile(paths);
   const path = join(clone, COPILOT_SANDBOX_PROFILE_RELATIVE_PATH);
-  mkdirSync(join(clone, ".coord", "tmp"), { recursive: true, mode: 0o700 });
   if (existing === text) return path;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   if (existing === null) {
@@ -1211,6 +1315,26 @@ export const removeCopilotMacSandboxProfile = (
   return null;
 };
 
+/**
+ * Coord identifies processes inside the sandbox, for claims and for tests.
+ * Two reads that fail alike would match, so each must show real details.
+ */
+const checkSandboxedProcessReader = (sandbox: [string, ...string[]], env: NodeJS.ProcessEnv): void => {
+  const pid = process.pid, timeout = 5_000;
+  const [program, ...args] = sandbox;
+  const probe = spawnSync(program, [...args, ...processReaderArgv(pid)], { env, timeout, maxBuffer: 4 * 1024 * 1024 });
+  const inside = probe.status === 0 ? parseProcess(probe.stdout, pid) : null;
+  const outside = readProcess(pid, timeout);
+  if (outside?.command && outside.group > 0 && inside?.command === outside.command &&
+      inside.group === outside.group && inside.birth === outside.birth) return;
+  const detail = probe.error?.message ?? (probe.stderr?.toString().trim() ||
+    (probe.status === 0 ? "the reader returned no usable or matching details" : `exit ${probe.status}`));
+  throw new Error(
+    `Process identification is unavailable inside Copilot's sandbox (${detail}). Coordinator claims and tests would fail there. ` +
+      `Check that ${processReaderArgv(pid)[0]} runs and can read process details on this host.`
+  );
+};
+
 export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, osPlatform: NodeJS.Platform = process.platform): void => {
   if (osPlatform === "linux") {
     const probe = spawnSync(
@@ -1225,6 +1349,7 @@ export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, os
           "Install bubblewrap (e.g. sudo apt install bubblewrap) and ensure it can mount a read-only root."
       );
     }
+    checkSandboxedProcessReader(["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--"], env);
     return;
   }
   if (osPlatform === "darwin") {
@@ -1245,6 +1370,7 @@ export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, os
           worktrees: join(realProbeDir, "coord", "issue-1", "worktrees"),
           responses: join(realProbeDir, "coord", "issue-1", "agents", "copilot", "responses"),
           drop: join(realProbeDir, "completes", "issue-1", "copilot"),
+          tmp: join(realProbeDir, "tmp"),
           launcher: "start-copilot.sh"
         }),
         { mode: 0o600 }
@@ -1260,6 +1386,7 @@ export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, os
           `Copilot child-process sandbox requires working /usr/bin/sandbox-exec on macOS (${detail}).`
         );
       }
+      checkSandboxedProcessReader(["/usr/bin/sandbox-exec", "-f", probeProfile], env);
       return;
     } finally {
       rmSync(probeDir, { recursive: true, force: true });

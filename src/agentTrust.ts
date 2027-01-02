@@ -61,21 +61,30 @@ const writeCopilotConfigJsonc = (path: string, prefix: string, data: JsonObject)
   }
 };
 
-export const copilotConfiguredModel = (home: string | null | undefined, env: NodeJS.ProcessEnv = process.env): string | null => {
+/** A model Copilot can be started with. `auto` would let it change during an issue. */
+export const isConcreteCopilotModel = (model: unknown): model is string =>
+  typeof model === "string" && model.toLowerCase() !== "auto" && /^[A-Za-z0-9][^\s\p{Cc}]*$/u.test(model);
+
+/** The model set outside the workspace, and where. Throws on settings that cannot be read, which are not "no model". */
+export const copilotConfiguredModel = (
+  home: string | null | undefined, env: NodeJS.ProcessEnv = process.env
+): { model: string; source: string } | null => {
   const fromEnv = env.COPILOT_MODEL?.trim();
-  if (fromEnv) return fromEnv;
+  if (fromEnv) return { model: fromEnv, source: "COPILOT_MODEL" };
   if (home === null) return null;
-  const settingsPath = join(agentCopilotHome(resolve(home ?? homedir()), env), "settings.json");
-  if (!existsSync(settingsPath)) return null;
+  const source = join(agentCopilotHome(resolve(home ?? homedir()), env), "settings.json");
+  if (!existsSync(source)) return null;
+  let model: unknown;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(settingsPath, "utf8"));
-    if (isObject(parsed) && typeof parsed.model === "string" && parsed.model.trim() !== "") {
-      return parsed.model.trim();
-    }
-  } catch {
-    return null;
+    const parsed: unknown = JSON.parse(readFileSync(source, "utf8"));
+    if (!isObject(parsed)) throw new Error("expected a JSON object");
+    model = parsed.model;
+  } catch (error) {
+    throw new Error(`Cannot read the Copilot model from ${source}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
-  return null;
+  if (model === undefined) return null;
+  if (typeof model !== "string") throw new Error(`The Copilot model in ${source} is not a string.`);
+  return model.trim() === "" ? null : { model: model.trim(), source };
 };
 
 export type CopilotAuthStatus =

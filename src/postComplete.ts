@@ -1,9 +1,9 @@
 import { closeSync, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { postCompleteCwd } from "./setupWorkspace.js";
 import { assertNoSymlink, containedPath, type IssueRuntimePaths } from "./paths.js";
+import { readProcess } from "./processIdentity.js";
 import type { ProcessRunner } from "./runLoop.js";
 import {
   appendJournal, mutateCursorsState, postCompleteRecordSchema, readCursorsState, readJournal,
@@ -50,13 +50,8 @@ function completedPin(start: StartState, state: CursorsState): string | null {
 // PIDs can be reused while the coordinator is offline. Only signal a group if
 // its original leader still has the same host, process group and birth time.
 function processIdentity(pid: number): string | undefined {
-  if (process.platform === "win32") return undefined;
-  const result = spawnSync("/bin/ps", ["-p", String(pid), "-o", "pgid=", "-o", "lstart="], {
-    encoding: "utf8", env: { LC_ALL: "C", TZ: "UTC" }, timeout: 1000
-  });
-  const fields = result.stdout?.trim().split(/\s+/);
-  if (result.status !== 0 || !fields || fields.length < 2 || fields[0] !== String(pid)) return undefined;
-  return [hostname(), ...fields].join(" ");
+  const leader = readProcess(pid, 1000);
+  return leader?.group === pid ? [hostname(), pid, leader.birth].join(" ") : undefined;
 }
 
 async function recoverAttempt(

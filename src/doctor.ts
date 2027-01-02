@@ -77,7 +77,7 @@ export type DoctorReport = {
   exitCode: number;
 };
 
-const finding = (
+export const finding = (
   klass: DoctorClass,
   subject: string,
   message: string,
@@ -547,6 +547,8 @@ export type DoctorOptions = {
   home?: string | null;
   productRoot?: string;
   project?: string;
+  /** What onboarding found by asking Copilot itself. Replaces the offline sign-in check, even when empty. */
+  copilotFindings?: readonly DoctorFinding[];
 };
 
 export const doctor = (options: DoctorOptions): DoctorReport => {
@@ -655,7 +657,7 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
           "Install GitHub Copilot CLI (https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli), then run `copilot login`."
         )
       );
-    } else if (effectiveHome !== null) {
+    } else if (effectiveHome !== null && options.copilotFindings === undefined) {
       const auth = inspectCopilotAuth(effectiveHome, env);
       if (auth.status === "missing" || auth.status === "stale") {
         copilotFindings.push(
@@ -672,6 +674,7 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
         );
       }
     }
+    copilotFindings.push(...options.copilotFindings ?? []);
     try {
       checkCopilotSandboxHost(env);
     } catch (error) {
@@ -681,8 +684,8 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
           "copilot",
           error instanceof Error ? error.message : String(error),
           process.platform === "darwin"
-            ? "Ensure /usr/bin/sandbox-exec is available and permitted on this macOS host."
-            : "Install bubblewrap (bwrap) and verify `bwrap --ro-bind / / --dev /dev --proc /proc -- /bin/true` succeeds."
+            ? "Ensure /usr/bin/sandbox-exec and /usr/bin/perl are available and permitted on this macOS host."
+            : "Install bubblewrap (bwrap) and verify `bwrap --ro-bind / / --dev /dev --proc /proc -- cat /proc/1/stat` succeeds."
         )
       );
     }

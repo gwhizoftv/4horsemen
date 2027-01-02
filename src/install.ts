@@ -41,6 +41,7 @@ import {
   isUneditedCopilotLauncher,
   removeCopilotBashWrapper,
   removeCopilotMacSandboxProfile,
+  removeCopilotTmp,
   removeGhWrapper,
   removeGitWrapper,
   cloneIsDirty,
@@ -87,7 +88,7 @@ import {
   selectWorkspaceLocation,
   type WorkspaceLocation
 } from "./workspace.js";
-import { doctor, type DoctorReport } from "./doctor.js";
+import { doctor, finding, type DoctorFinding, type DoctorReport } from "./doctor.js";
 import { defaultTerminalBackend, type TerminalBackend } from "./terminal.js";
 import {
   removeAgentLifecycleHooks,
@@ -144,6 +145,8 @@ export type InstallOptions = {
   completesRoot?: string;
   /** Test/embedding override for user-global vendor settings; null skips them. */
   home?: string | null;
+  /** Test override; see CliDependencies. */
+  copilotTempBase?: string;
   env?: NodeJS.ProcessEnv;
   ownerUi?: OwnerUiKind;
   terminalProfiles?: boolean;
@@ -306,8 +309,18 @@ const resolveAgentSeats = (input: {
   return seat;
 });
 
-export const readPreviousConfig = (configPath: string): CoordinatorConfig | null =>
-  existsSync(configPath) ? readConfig(configPath) : null;
+/** A saved workspace config that cannot be read or is invalid, with the original diagnostic. */
+export class SavedConfigError extends Error {
+  constructor(readonly configPath: string, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+export const readPreviousConfig = (configPath: string): CoordinatorConfig | null => {
+  if (!existsSync(configPath)) return null;
+  try { return readConfig(configPath); }
+  catch (error) { throw new SavedConfigError(configPath, error); }
+};
 
 const requireWorktree = (path: string, description: string): string => {
   const root = worktreeRoot(path);
@@ -703,6 +716,7 @@ export const install = (options: InstallOptions): InstallResult => {
             deleteClones: false,
             dryRun: options.dryRun,
             home: options.home,
+            copilotTempBase: options.copilotTempBase,
             env: options.env,
             effects,
             tracked: trackedLookup(removedClone),
@@ -791,6 +805,8 @@ export type UninstallOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   home?: string | null;
+  /** Test override; see CliDependencies. */
+  copilotTempBase?: string;
 };
 
 export type UninstallResult = { changes: string[]; kept: string[] };
@@ -875,6 +891,7 @@ const unwireAgentClone = (input: {
   deleteClones: boolean;
   dryRun: boolean;
   home?: string | null;
+  copilotTempBase?: string;
   env?: NodeJS.ProcessEnv;
   effects: EffectOptions;
   tracked: ReturnType<typeof trackedLookup>;
@@ -910,6 +927,10 @@ const unwireAgentClone = (input: {
   clearCloneIdentity(clone, wiring, local);
   clearCloneGitHubCredential(clone, wiring, local);
   clearCloneExclude(clone, effects);
+  if (agent.id === "copilot") {
+    const temporary = removeCopilotTmp(clone, effects, tracked, input.copilotTempBase);
+    if (temporary) kept.push(temporary);
+  }
   if (!deleteClones) {
     const profile = isGrokSeat(agent.id) ? removeGrokProfile(clone, effects, tracked) : null;
     if (profile) kept.push(`${profile} is tracked, edited or unverifiable and was left in place`);
@@ -1011,6 +1032,7 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
       deleteClones: options.deleteClones,
       dryRun: options.dryRun,
       home: options.home,
+      copilotTempBase: options.copilotTempBase,
       env: options.env,
       effects,
       tracked: lookups.get(clone)!,
@@ -1149,10 +1171,14 @@ export type OnboardOptions = {
   profile?: string;
   log: Logger;
   home?: string | null;
+  /** Test override; see CliDependencies. */
+  copilotTempBase?: string;
   env?: NodeJS.ProcessEnv;
   githubAccount?: string;
   githubProfile?: GitHubProfile;
   baseBranch?: string;
+  /** Problems from checking Copilot's sign-in and model. Required with Copilot; empty means both passed. */
+  copilotFindings?: readonly DoctorFinding[];
 };
 
 export type OnboardResult = { install: InstallResult; doctor: DoctorReport };
@@ -1179,10 +1205,12 @@ const registeredCoordRoot = (productRoot: string): string | null => {
 export const savedGitHubAccount = (productRoot: string, coordRoot?: string) => {
   const product = requireWorktree(resolve(productRoot), "The product");
   const root = resolve(coordRoot ?? registeredCoordRoot(product) ?? join(dirname(product), "coord-runtime"));
-  const config = readPreviousConfig(selectWorkspaceLocation(root, productName(product)).configPath);
+  const { configPath } = selectWorkspaceLocation(root, productName(product));
+  const config = readPreviousConfig(configPath);
   return {
     productRoot: product,
     coordRoot: root,
+    configPath,
     config,
     account: config?.github?.account ?? null
   };
@@ -1217,12 +1245,17 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     terminalProfiles: options.terminalProfiles,
     terminalProfileHost: options.terminalProfileHost,
     ...(options.home === undefined ? {} : { home: options.home }),
+    copilotTempBase: options.copilotTempBase,
     ...(options.env === undefined ? {} : { env: options.env }),
     githubProfile: options.githubProfile,
     ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
   });
+  // A caller that did not check Copilot must not register the workspace as ready.
+  const copilotFindings = options.copilotFindings ?? (options.agents?.includes("copilot")
+    ? [finding("toolchain", "copilot", "Copilot's sign-in and model access were not checked.", "Run `coord onboard` from the command line.")]
+    : undefined);
   const report = doctor({
-    coordRoot, productRoot, home: options.home,
+    coordRoot, productRoot, home: options.home, copilotFindings,
     ...(options.env === undefined ? {} : { env: options.env }),
     terminalProfileHost: options.terminalProfiles === false ? null : options.terminalProfileHost
   });

@@ -1,6 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { execFile, spawnSync, type ExecFileException } from "node:child_process";
-import { promisify } from "node:util";
 import {
   appendFileSync, closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync,
   rmSync, rmdirSync, writeFileSync
@@ -11,22 +9,13 @@ import { assertNoSymlink, containedPath, coordinatorDirectory, coordinatorLog, t
 import { sha256 } from "./hash.js";
 import { atomicWriteJson, readCursorsState, readStartState, StateConflictError, type CoordinatorConfig } from "./state.js";
 import { outstandingHooks } from "./postComplete.js";
+import { processCommand, processCommandAsync } from "./processIdentity.js";
 import { existingIssueRuntime, legacyRoot, matchingLegacyIssues } from "./workspace.js";
 import { redactDiagnostic } from "./resourceEvidence.js";
 
 type Purpose = "start" | "coordinator" | "attach" | "wipe" | "detach" | "uninstall" | "reset-clones" | "manual";
 export type RunnerRecord = {
   issue: number | null; purpose: Purpose; owner: boolean; token: string; pid: number; command: string; pane: string | null;
-};
-// macOS ps escapes non-ASCII arguments differently across caller locales.
-const psArgs = (pid: number) => ["-ww", "-o", "command=", "-p", String(pid)];
-const psOptions = () => ({ env: { ...process.env, LC_ALL: "C" }, encoding: "utf8" as const, timeout: 2000 });
-// An unavailable probe (null) cannot disprove ownership. A completed ps
-// with no matching process ("") can, even when kill(0) returned EPERM.
-const command = (pid: number) => {
-  const result = spawnSync("ps", psArgs(pid), psOptions());
-  if (result.error || result.status === null) return null;
-  return result.status === 0 ? result.stdout.trim() : "";
 };
 
 function pidPresent(record: RunnerRecord) {
@@ -40,20 +29,16 @@ function pidPresent(record: RunnerRecord) {
 
 export function liveRunner(record: RunnerRecord) {
   if (!pidPresent(record)) return false;
-  const current = command(record.pid);
+  // An unavailable probe (null) cannot disprove ownership.
+  const current = processCommand(record.pid);
   return current === null || record.command === current;
 }
 
 // Only observers may reuse an identity check. Claims and signals always
 // check immediately. Keep the cache local to one wait on one runner.
-const inspect = promisify(execFile);
 async function inspectRunner(record: RunnerRecord) {
   if (!pidPresent(record)) return false;
-  const current = await inspect("ps", psArgs(record.pid), psOptions()).then(
-    r => r.stdout.trim(),
-    (error: ExecFileException) =>
-      typeof error.code === "number" && !error.killed ? "" : null
-  );
+  const current = await processCommandAsync(record.pid);
   return (current === null || current === record.command) && pidPresent(record);
 }
 
@@ -152,8 +137,8 @@ function publishClaim(root: string, issue: number | null, purpose: Purpose,
   assertNoSymlink(root, dir);
   const pid = process.pid;
   const temporaryRoot = issue === null && !existsSync(root);
-  const cmd = command(pid);
-  if (!cmd) throw new Error("Cannot identify the coordinator process with ps.");
+  const cmd = processCommand(pid);
+  if (!cmd) throw new Error("Cannot identify the coordinator process.");
   const until = Date.now() + 5000;
   do {
     const token = randomUUID();

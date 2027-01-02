@@ -124,6 +124,26 @@ describe("prepareAgentIssueBranches", () => {
     });
   });
 
+  it("skips an agent folder that is only inside another repository, leaving that repository alone", () => {
+    const { clone, baseline } = seedLocalClone();
+    const nested = join(clone, "nested-agent");
+    mkdirSync(nested);
+    writeFileSync(join(clone, "AGENTS.md"), "# owner edit\n");
+    writeFileSync(join(clone, "untracked.txt"), "keep\n");
+    const before = { branch: branchOf(clone), head: headOf(clone) };
+    const agents = [{ id: "claude", root: nested }];
+    const input = { agents, issue: 9, branchTemplate: "issue-{issue}/{agent}", baseBranch: "main" };
+    const outcomes = [
+      ...prepareAgentIssueBranches({ ...input, baselineSha: baseline }),
+      ...makeAgentClonesBaseReady({ ...input, discardPolicy: "force-wipe" }),
+      ...makeManualClonesBaseReady({ agents, baseBranch: "main", phase: "apply" })
+    ];
+    expect(outcomes.map(({ action }) => action)).toEqual(["skipped-missing", "skipped-missing", "skipped-missing"]);
+    expect({ branch: branchOf(clone), head: headOf(clone) }).toEqual(before);
+    expect(readFileSync(join(clone, "AGENTS.md"), "utf8")).toBe("# owner edit\n");
+    expect(readFileSync(join(clone, "untracked.txt"), "utf8")).toBe("keep\n");
+  });
+
   it("checks out the baseline instruction bytes with ordinary index flags", () => {
     const { clone, baseline } = seedLocalClone();
     expect(skipWorktree(clone)).toBe(false);

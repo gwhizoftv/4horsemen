@@ -828,6 +828,18 @@ coord onboard /path/to/app --agents codex,claude,copilot
   wrapper (leaving `gh auth` untouched), and `COPILOT_DISABLE_LOGIN_SHELL_ENV=1`
   prevents Copilot's login-shell capture from clobbering `.coord/bin` on `PATH`
   or re-injecting repo tokens.
+- **Onboarding check:** `coord onboard` asks the installed Copilot CLI who is
+  signed in and which models that account can use, without sending a prompt. It
+  reports success only when Copilot is signed in and its model is available, and
+  lists every problem it finds in one run. If no model is configured anywhere and
+  the account can use `mai-code-2`, coord saves that as Copilot's model in the
+  workspace config. It never replaces a model you set and never writes Copilot's
+  settings. `coord install` and `coord doctor` do not make this check.
+- **Custom providers:** Copilot's model list does not cover a provider set with
+  `COPILOT_PROVIDER_BASE_URL`, so onboarding cannot verify its model and will not
+  report success. Unset the provider variables to onboard. A workspace that is
+  already onboarded keeps working, because starting an issue does not use this
+  check.
 - **Concrete frozen model:** Before starting an issue with Copilot, configure a
   concrete model id (never `"auto"` and never omitted) in workspace
   `config.json` (`agents[].model`), `COPILOT_MODEL`, or `$COPILOT_HOME/settings.json`
@@ -865,6 +877,15 @@ coord onboard /path/to/app --agents codex,claude,copilot
   read-only fallback without changing default `coord next` output. Manual mode
   keeps Copilot's default interactive prompts without issue grants or
   `COPILOT_BASH_PATH`.
+- **Temporary files:** In issue mode, `TMPDIR` for Copilot's shell commands is a
+  private directory named `coord-copilot-<uid>-<hash>` under `/tmp`, outside every
+  clone, so a tool that runs there cannot mistake the clone for its own
+  repository. Coord recreates it if it is missing or empty. `coord uninstall`, or
+  removing `copilot` from `--agents`, deletes it. Coord recognizes the directory by
+  a value stored both in it (`.coord-owner`) and in the clone
+  (`.coord/bin/copilot-tmp`). If the two do not match and the directory holds
+  files, coord leaves it alone and names it. Move it aside, then run
+  `coord attach`.
 - **Hook exclusivity & preflight:** Coord installs native Copilot hooks
   (`sessionStart`, `sessionEnd`, `userPromptSubmitted`, `preToolUse`,
   `postToolUse`, `agentStop`, `errorOccurred`, `permissionRequest`) into
@@ -882,7 +903,8 @@ coord onboard /path/to/app --agents codex,claude,copilot
   `n` / `/steer!` remain available). `coord doctor` checks missing `copilot`,
   missing/stale sign-in (ignoring `GH_TOKEN`/`GITHUB_TOKEN`, and warning when
   keychain metadata cannot be verified offline), hook conflicts, wrapper
-  integrity, and host sandbox support. Killing Copilot mid-action projects
+  integrity, host sandbox support, and that coord can identify processes inside
+  that sandbox, which its claims and tests depend on. Killing Copilot mid-action projects
   `gone` and `coord attach` relaunches it with the frozen model to finish the
   action.
 
@@ -891,7 +913,7 @@ coord onboard /path/to/app --agents codex,claude,copilot
 | Host | Copilot CLI version | Containment & sandbox | Delivery & recovery | Notes |
 | --- | --- | --- | --- | --- |
 | Ubuntu 24.04 | `GitHub Copilot CLI 1.0.129.` | `bwrap` (`--ro-bind / /`) + `preToolUse` + `.coord/bin/git` verified in isolated tests | Pending live owner consensus run | `unshare --user` blocked by stock AppArmor (`restrict_unprivileged_userns=1`), so `bwrap` is used instead of Copilot's built-in MXC `--sandbox` |
-| macOS | Pending live owner run | `/usr/bin/sandbox-exec` + `preToolUse` + `.coord/bin/git` | Pending live owner consensus run | Record tested version and results after live acceptance run |
+| macOS 26 (arm64) | `GitHub Copilot CLI 1.0.129.` (signed out) | `/usr/bin/sandbox-exec`, private `TMPDIR`, process identification and a post-completion hook verified in isolated tests | Pending live owner consensus run | Pending: run `coord onboard` once while signed in, to confirm the model list and the `mai-code-2` id |
 
 ### Grok Build
 

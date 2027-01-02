@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -295,8 +295,8 @@ describe("effectful run loop", () => {
       writeCursorsState(paths, claimed);
       writeFileSync(paths.journal, journal);
       expect(claimed.postComplete![0]).toMatchObject({ pid, deadlineAt: expect.any(String) });
-      const canInspect = spawnSync("/bin/ps", ["-p", String(pid), "-o", "pid="]).status === 0;
-      expect(claimed.postComplete![0]!.processIdentity !== undefined).toBe(canInspect);
+      const identified = claimed.postComplete![0]!.processIdentity !== undefined;
+      expect(identified).toBe(process.platform === "darwin" || process.platform === "linux");
       const log = vi.fn();
       const runner = vi.fn(async () => ({ exitCode: 0, stdout: "notified", stderr: "" }));
       const loop = new CoordinatorRunLoop(paths, { inspectRange: unknownRange, tmux: null, log, processRunner: runner });
@@ -305,7 +305,6 @@ describe("effectful run loop", () => {
       expect(runner).not.toHaveBeenCalled();
       if (outcome === "exits") child.stdin.end();
       await pass;
-      const identified = claimed.postComplete![0]!.processIdentity !== undefined;
       if (outcome === "times out" && !identified) {
         // Restricted hosts may deny process inspection. Leave the child and
         // pending cleanup alone until the owner can establish it has stopped.

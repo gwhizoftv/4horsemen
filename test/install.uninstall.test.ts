@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { assertInstallDeletionAllowed, install } from "../src/install.js";
@@ -6,6 +6,7 @@ import { workspaceTerminalGroup } from "../src/paths.js";
 import type { TerminalBackend } from "../src/terminal.js";
 import { removeDependencyReceipt } from "../src/dependencyInstall.js";
 import { DEFAULT_CLONE_IGNORES, writeManagedIgnoreFile } from "../src/productIgnore.js";
+import { COPILOT_TMP_RECORD_RELATIVE_PATH, prepareCopilotTmp, removeCopilotTmp } from "../src/setupWorkspace.js";
 import { nestedConfigPath, OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { localConfigGet } from "../src/gitExec.js";
 import {
@@ -332,6 +333,11 @@ describe("coord uninstall — scope", () => {
     expect(existsSync(join(copilotClone, ".coord/bin/gh"))).toBe(true);
     expect(existsSync(join(copilotClone, ".coord/bin/copilot-bash"))).toBe(true);
     expect(existsSync(join(copilotClone, "start-copilot.sh"))).toBe(true);
+    const copilotTempBase = fixture.workspaceRoot, record = join(copilotClone, COPILOT_TMP_RECORD_RELATIVE_PATH);
+    const prepareTmp = () => prepareCopilotTmp({ clone: copilotClone, coordRoot: fixture.coordRoot,
+      completesRoot: join(fixture.workspaceRoot, "completes"), base: copilotTempBase });
+    const tmp = prepareTmp();
+    writeFileSync(join(tmp, "scratch.txt"), "temporary\n");
 
     // Re-install omitting both codex and copilot: only copilot is unwired; codex stays wired.
     install({
@@ -347,9 +353,11 @@ describe("coord uninstall — scope", () => {
       vendor: false,
       bootstrap: false,
       dryRun: false,
+      copilotTempBase,
       log: silence().log
     });
 
+    expect([tmp, record].filter(existsSync)).toEqual([]);
     expect(existsSync(copilotClone)).toBe(true);
     expect(readFileSync(join(copilotClone, "owner-note.txt"), "utf8")).toBe("keep me\n");
     expect(existsSync(join(copilotClone, "start-copilot.sh"))).toBe(false);
@@ -450,7 +458,45 @@ describe("coord uninstall — scope", () => {
     writeFileSync(join(otherCopilotHome, "config.json"), `${JSON.stringify({ trustedFolders: [copilotClone] }, null, 2)}\n`);
     writeFileSync(join(copilotClone, ".coord/bin/gh"), "#!/bin/sh\necho owner-custom\n", { mode: 0o755 });
 
-    const uninstalled = uninstallOnce(fixture, { home, env: { ...process.env, COPILOT_HOME: otherCopilotHome } });
+    // Coord's directory was emptied in place, so its inode and creation time are unchanged, and now holds an owner's file.
+    prepareTmp();
+    const trusted = readFileSync(record, "utf8"), ownerFile = join(tmp, "owner.txt");
+    const empty = () => { for (const name of readdirSync(tmp)) rmSync(join(tmp, name)); };
+    const remove = () => removeCopilotTmp(copilotClone, recordedEffects(), undefined, copilotTempBase);
+    const refuses = (reason: string, paths: string[]) => {
+      expect(prepareTmp).toThrow(reason);
+      const kept = remove();
+      for (const path of paths) expect(kept).toContain(path);
+      expect(readFileSync(ownerFile, "utf8")).toBe("keep\n");
+    };
+    empty();
+    expect(prepareTmp()).toBe(tmp); // An empty directory holds nothing to lose.
+    writeFileSync(record, trusted);
+    empty();
+    writeFileSync(ownerFile, "keep\n");
+    refuses("holds files", [tmp]);
+    symlinkSync("f".repeat(32), join(tmp, ".coord-owner"));
+    refuses("holds files", [tmp]);
+    rmSync(record);
+    refuses("holds files", [tmp]);
+
+    // A record that coord did not write is never followed, replaced or removed.
+    const target = join(fixture.workspaceRoot, "owner-record");
+    writeFileSync(target, trusted);
+    symlinkSync(target, record);
+    refuses("Refusing symlink", [record, tmp]);
+    expect(readFileSync(target, "utf8")).toBe(trusted);
+    rmSync(record);
+    writeFileSync(record, trusted);
+    git(copilotClone, "add", "-f", record);
+    refuses("Git tracks", [record, tmp]);
+    expect(readFileSync(record, "utf8")).toBe(trusted);
+    git(copilotClone, "rm", "-q", "--cached", record);
+    writeFileSync(record, trusted);
+
+    const uninstalled = uninstallOnce(fixture, { home, copilotTempBase, env: { ...process.env, COPILOT_HOME: otherCopilotHome } });
+    expect(uninstalled.kept.join("\n")).toContain(tmp);
+    expect(readFileSync(ownerFile, "utf8")).toBe("keep\n");
     expect(uninstalled.kept.join("\n")).toContain("differs from active");
     expect(uninstalled.kept.join("\n")).toContain(".coord/bin/gh");
     expect(uninstalled.kept.join("\n")).toContain("start-copilot.sh");

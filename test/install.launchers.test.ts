@@ -1,13 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { describe, expect, it } from "vitest";
-import { readConfig } from "../src/state.js";
+import { describe, expect, it, vi } from "vitest";
+import { readConfig, readCursorsState, readStartState, writeCursorsState } from "../src/state.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import {
   checkCopilotSandboxHost,
   COPILOT_SANDBOX_PROFILE_MARKER,
   effectOptions,
+  prepareCopilotTmp,
   renderCopilotMacSandboxProfile,
   writeCopilotBashWrapper,
   writeCopilotMacSandboxProfile,
@@ -17,6 +18,11 @@ import { ensureBuilt, git, repoRoot } from "./support/workspaceFixture.js";
 import {
   addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, tempProject, trackedProduct
 } from "./support/installFixture.js";
+import { fixture as issueFixture, seedPendingPublication } from "./support/runLoopFixture.js";
+
+// macOS will not start a sandbox inside one that denies anything, as Copilot's own shell does.
+const insideSandbox = spawnSync("/usr/bin/sandbox-exec", ["-p", "(version 1)(allow default)", "/usr/bin/true"], { encoding: "utf8" })
+  .stderr?.includes("sandbox_apply") === true;
 
 /**
  * The shim is what stops an agent re-deriving checkout state coordination
@@ -469,6 +475,7 @@ const lines = [
   "worktrees=" + ${JSON.stringify(realpathSync(worktrees))},
   "responses=" + ${JSON.stringify(realpathSync(responses))},
   "drop=" + ${JSON.stringify(realpathSync(drop))},
+  ...(process.env.OMIT_SETTING === "tmp" ? [] : ["tmp=/private-tmp"]),
   "launcher=" + (process.env.CUSTOM_LAUNCHER || ${JSON.stringify(join(realpathSync(clone), "start-copilot.sh"))}),
   ...(process.platform === "darwin" ? ["sandbox_profile=" + ${JSON.stringify(join(realpathSync(clone), ".coord/copilot-sandbox.sb"))}] : []),
   "allow_shell=pnpm"
@@ -516,6 +523,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
   hookDepth: process.env.COPILOT_HOOK_DEPTH ?? null,
   copilotRuntime: process.env.COORD_COPILOT_RUNTIME ?? null,
   sandboxLauncher: process.env.COORD_COPILOT_SANDBOX_LAUNCHER ?? null,
+  sandboxTmp: process.env.COORD_COPILOT_SANDBOX_TMP ?? null,
   gitWhich: cp.execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(),
   ghWhich: cp.execFileSync("/bin/sh", ["-c", "command -v gh"], { encoding: "utf8" }).trim()
 }));
@@ -569,6 +577,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       hookDepth: string | null;
       copilotRuntime: string | null;
       sandboxLauncher: string | null;
+      sandboxTmp: string | null;
       gitWhich: string;
       ghWhich: string;
     };
@@ -579,6 +588,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(data.hookDepth).toBeNull();
     expect(data.copilotRuntime).toBeNull();
     expect(data.sandboxLauncher).toBe(join(realpathSync(clone), "start-copilot.sh"));
+    expect(data.sandboxTmp).toBe("/private-tmp");
     expect(data.ghToken).toBeNull();
     expect(data.githubToken).toBeNull();
     expect(data.copilotToken).toBe("copilot-own-token");
@@ -621,11 +631,12 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     const manualRun = spawnSync("/bin/bash", [launcher, "--model", "auto", "--effort", "high"], {
       cwd: clone,
       encoding: "utf8",
-      env: { ...baseEnv, COORD_ISSUE: "", COORD_MANUAL: "1" }
+      env: { ...baseEnv, COORD_ISSUE: "", COORD_MANUAL: "1", COORD_COPILOT_SANDBOX_TMP: "/outer" }
     });
     expect(manualRun.status, manualRun.stderr).toBe(0);
     const manualData = JSON.parse(readFileSync(capture, "utf8")) as typeof data;
     expect(manualData.bashPath).toBeNull();
+    expect(manualData.sandboxTmp).toBeNull();
     expect(manualData.args).toEqual(["--no-auto-update", "--model", "auto", "--reasoning-effort", "high"]);
 
     // A matching first pair cannot mask a malformed tail or incomplete issue settings.
@@ -641,6 +652,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     refused(settings, { FAIL_COPILOT_LAUNCH: "1" });
     refused(settings, { OMIT_SETTING: "effort" });
     refused(settings, { OMIT_SETTING: "model" });
+    refused(settings, { OMIT_SETTING: "tmp" });
     refused(["--model", "gpt-5.4", "--effort"]);
 
     // .coord/bin/gh injects workspace token for `gh issue` and passes `gh auth` through untouched.
@@ -663,11 +675,13 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     }
   });
 
-  it("enforces OS child-process isolation in .coord/bin/copilot-bash against peer responses, sibling clones, inputs, and enforcement files", () => {
+  it.skipIf(insideSandbox)("enforces OS child-process isolation in .coord/bin/copilot-bash against peer responses, sibling clones, inputs, and enforcement files", () => {
     if (process.platform !== "linux" && process.platform !== "darwin") return;
     const fixture = configuredWorkspace({ agents: ["copilot"] });
     mkdirSync(fixture.clones[0]!, { recursive: true });
     const clone = realpathSync(fixture.clones[0]!);
+    // Git must be able to find the clone, as a tool in Copilot's shell would.
+    git(clone, "init", "-q");
     const siblingClone = join(realpathSync(fixture.workspaceRoot), "sibling-codex");
     const coordRoot = realpathSync(fixture.coordRoot);
     const completesRoot = join(realpathSync(fixture.workspaceRoot), "completes");
@@ -708,6 +722,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       worktrees,
       responses: ownResponses,
       drop: ownDrop,
+      tmp: prepareCopilotTmp({ clone, coordRoot, completesRoot, base: fixture.workspaceRoot }),
       launcher: "custom-copilot.sh"
     };
     writeFileSync(join(clone, "custom-copilot.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -738,6 +753,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       COORD_COPILOT_SANDBOX_WORKTREES: sandboxPaths.worktrees,
       COORD_COPILOT_SANDBOX_RESPONSES: sandboxPaths.responses,
       COORD_COPILOT_SANDBOX_DROP: sandboxPaths.drop,
+      COORD_COPILOT_SANDBOX_TMP: sandboxPaths.tmp,
       COORD_COPILOT_SANDBOX_LAUNCHER: join(clone, "custom-copilot.sh"),
       ...(profilePath ? { COORD_COPILOT_SANDBOX_PROFILE: profilePath } : {})
     };
@@ -772,7 +788,8 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       `mv ${JSON.stringify(join(clone, ".github/copilot"))} ${JSON.stringify(join(clone, ".github/copilot.bak"))}`,
       `mv ${JSON.stringify(join(clone, ".github"))} ${JSON.stringify(join(clone, ".github.bak"))}`,
       `mv ${JSON.stringify(join(clone, ".git"))} ${JSON.stringify(join(clone, ".git.bak"))}`,
-      `mv ${JSON.stringify(join(clone, "custom-copilot.sh"))} ${JSON.stringify(join(clone, "custom-copilot.sh.bak"))}`
+      `mv ${JSON.stringify(join(clone, "custom-copilot.sh"))} ${JSON.stringify(join(clone, "custom-copilot.sh.bak"))}`,
+      'mv "$TMPDIR" "$TMPDIR.bak"'
     ]) {
       const res = runInSandbox(displacement);
       expect(res.status, `expected OS displacement denial for ${displacement}`).not.toBe(0);
@@ -807,6 +824,64 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(readFileSync(join(clone, "src-file.txt"), "utf8")).toBe("ok\n");
     expect(readFileSync(join(ownResponses, "ballot.json"), "utf8")).toBe('{"ok":true}\n');
     expect(readFileSync(join(ownDrop, "complete"), "utf8")).toBe("deadbeef\n");
+
+    // Temporary files are outside the clone, so Git started there does not find it.
+    const { tmp } = sandboxPaths;
+    mkdirSync(join(clone, "scratch"));
+    const discovery = runInSandbox(
+      'echo ok > "$TMPDIR/file"; (cd "$TMPDIR" && git rev-parse --show-toplevel); cd scratch && git rev-parse --show-toplevel');
+    expect(discovery.status, discovery.stderr).toBe(0);
+    expect(discovery.stdout).toBe(`${clone}\n`);
+    expect(discovery.stderr).toContain("not a git repository");
+    expect(readFileSync(join(tmp, "file"), "utf8")).toBe("ok\n");
+
+    // Coord's own claims and hooks work there too, with the process details they record.
+    const sandboxed = ((): { owned: boolean; observed: boolean; hooks: { status: string; processIdentity?: string }[] } => {
+      const dist = dirname(ensureBuilt());
+      vi.stubEnv("TMPDIR", tmp);
+      try {
+        const { paths } = issueFixture();
+        writeFileSync(paths.start, JSON.stringify({ ...readStartState(paths), postComplete: [{ name: "grade", argv: ["sleep", "1"] }] }));
+        const { finalSha } = seedPendingPublication(paths);
+        const current = readCursorsState(paths);
+        writeCursorsState(paths, { ...current, completed: true, publication: { ...current.publication, status: "completed", finalSha } });
+        writeFileSync(join(clone, "claims.mjs"), `
+          import { claimRunner, currentRunner, observeRunner } from ${JSON.stringify(join(dist, "coordinatorRunner.js"))};
+          import { runPostComplete } from ${JSON.stringify(join(dist, "postComplete.js"))};
+          import { runArgv } from ${JSON.stringify(join(dist, "runLoop.js"))};
+          import { readCursorsState, readStartState } from ${JSON.stringify(join(dist, "state.js"))};
+          const paths = ${JSON.stringify(paths)};
+          const { row, release } = claimRunner(paths.coordRoot, 1, "coordinator");
+          const owned = currentRunner(paths.coordRoot, 1)?.token === row.token;
+          const observed = (await observeRunner(paths.coordRoot, 1))?.token === row.token;
+          const state = await runPostComplete(paths, readStartState(paths), readCursorsState(paths), {
+            runner: runArgv, log: () => undefined, now: () => new Date().toISOString(), sleep: async () => undefined,
+            wait: false, consensusSha: ${JSON.stringify(finalSha)}
+          });
+          release();
+          console.log(JSON.stringify({ owned, observed, hooks: state.postComplete }));
+        `);
+        const run = runInSandbox(`${JSON.stringify(process.execPath)} claims.mjs`);
+        expect(run.status, run.stderr).toBe(0);
+        return JSON.parse(run.stdout);
+      } finally { vi.unstubAllEnvs(); }
+    })();
+    expect(sandboxed).toMatchObject({ owned: true, observed: true,
+      hooks: [{ status: "succeeded", processIdentity: expect.stringMatching(/\S/) }] });
+
+    // Cleaning /tmp does not break the session, but files that coord did not put there are never adopted.
+    rmSync(tmp, { recursive: true });
+    const recreated = runInSandbox('echo again > "$TMPDIR/file"');
+    expect(recreated.status, recreated.stderr).toBe(0);
+    const other = prepareCopilotTmp({ clone: siblingClone, coordRoot, completesRoot, base: fixture.workspaceRoot });
+    expect(runInSandbox("true", { COORD_COPILOT_SANDBOX_TMP: other }).status).toBe(126);
+    expect(runInSandbox("true", { COORD_COPILOT_SANDBOX_TMP: "" }).status).toBe(126);
+    for (const name of readdirSync(tmp)) rmSync(join(tmp, name), { recursive: true });
+    writeFileSync(join(tmp, "owner.txt"), "keep\n");
+    const refused = runInSandbox("true");
+    expect(refused.status).toBe(126);
+    expect(refused.stderr).toContain(`${tmp} holds files`);
+    expect(readdirSync(tmp)).toEqual(["owner.txt"]);
 
     // Hook mode (COPILOT_HOOK_DEPTH=1, COPILOT_AGENT_SESSION_ID unset) bypasses sandbox.
     const hookEnv: NodeJS.ProcessEnv = { ...env, COPILOT_HOOK_DEPTH: "1" };
