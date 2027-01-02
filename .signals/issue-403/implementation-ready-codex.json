@@ -4,14 +4,29 @@
   "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
   "agent": "codex",
   "inputSetHash": "dd38da448cc94313c6ce36f73cf997730d729ac0d02d39a66b65716c73594337",
-  "artifact": "plan-amendment-request",
-  "actionId": "cf148597-987e-45de-98ed-68fea6abb222",
-  "scopeHash": "086ae68fa4fedc5542182f5450dc79584fa8804f7bb7338329b3e9e08b546bb2",
-  "explanation": "The approved cursor veto applies to Codex restartPane via idleScreenProblem. The file map omits a real tmux restart test whose simulated idle CLI leaves its cursor outside the input. An isolated tmux 3.6 reproduction of the exact fixture measured visible cursor_y=4 with history_size=0, while the unboxed input occupies row 1 and its permitted gap row 2. The planned check would defer the expected successful restart.",
-  "additionalPaths": [
-    {
-      "path": "test/xtermDaemon.test.ts",
-      "reason": "At lines 1458\u20131462 the fixture writes a trailing CRLF after the footer and expects the browser view to survive a successful reviewer restart. Append a cursor-position escape (CSI 2;3H) to that simulated screen to put the caret in the input. The same probe confirmed cursor_y=1 after this change. Preserve the restart assertion and run the file in full with pnpm exec vitest run --config vitest.config.ts test/xtermDaemon.test.ts."
-    }
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "8a5cb98a1aa5e789bc679ab3882d53a9a2404d90",
+  "scopeHash": "d0e3827c7f6fc7a6f58876fb75e24deaa8ffd42ff54b42e5421b1ce168816756",
+  "approvedPaths": [
+    ".github/copilot/settings.local.json",
+    "0/bar",
+    "1/block",
+    "1/default",
+    "UNBOXED_FOOTER.antigravity",
+    "UNBOXED_FOOTER.claude",
+    "docs/coord-driver.md",
+    "docs/readiness-policy.md",
+    "docs/setup-workspace.md",
+    "feature/y/n",
+    "ownerAttention.ts",
+    "runLoop.ts",
+    "src/tmux.ts",
+    "test/integration.test.ts",
+    "test/runLoop.decisions.test.ts",
+    "test/runLoop.recovery.test.ts",
+    "test/runLoop.workflow.test.ts",
+    "test/support/runLoopFixture.ts",
+    "test/tmux.test.ts",
+    "test/xtermDaemon.test.ts"
   ]
 }
