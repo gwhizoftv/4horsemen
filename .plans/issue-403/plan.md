@@ -1,7 +1,9 @@
 # Plan: stop reading CLI status areas for readiness (issue 403)
 
-This revises `29ef6d56fe4c335e2265ec305479f6cbb3dc15e3`. The review dispositions are at
-the end.
+This is the second revision. It revises `b12fffc44463d4b673dfc586059ff1cace4a357d`, which
+revised `29ef6d56fe4c335e2265ec305479f6cbb3dc15e3`. It changes two rules: explicit
+confirmations now block ordinary Claude delivery, and Codex waits whenever its editor mode
+is unknown. The review dispositions are at the end.
 
 ## Approach
 
@@ -43,7 +45,8 @@ Edge cases:
   existing `pane-capture-unavailable` refusal then applies, so bad metadata never
   authorizes a key.
 - **No cursor line at all:** real tmux always prints one, so this means a scripted
-  runner. `paneCursor` is null. Grok counts that as unfocused.
+  runner. `paneCursor` is null. Grok counts that as unfocused, and Codex as an unknown
+  editor mode. Their scripted runners therefore supply a cursor.
 
 I checked this on an isolated tmux 3.6 server. The sequence returns both parts, the row
 formula holds with 49 history lines on the normal and the alternate screen, and the flag
@@ -88,11 +91,13 @@ cannot push it out of the eight-row window. Codex's existing mid-turn queue stay
 refuse a running turn. Hook evidence is no longer needed for a reworded Codex footer, so
 the `codexDrift` branch in `nudge` is deleted.
 
-**Codex Vim.** `shape === "block"` means NORMAL, and the configured `i` prelude is sent
-only then. If tmux reports the cursor but an empty shape, the mode is unknown. Coord then
-sends automatically only if the agent's launcher has `-c tui.vim_mode_default=false` on
-its `exec` line, as generated launchers do (`scripts/lib/launcher.sh:250`). Otherwise it
-defers with `codex-composer-not-ready`, before any text or Space.
+**Codex Vim.** `shape === "block"` means NORMAL, and the configured `i` prelude is sent only
+then. An empty or missing shape means the mode is unknown. The launcher's
+`tui.vim_mode_default=false` does not settle it, because the owner can turn Vim on later.
+Automatic delivery then defers with `codex-composer-not-ready`, before any text or Space,
+for generated and custom launchers alike. The refusal's detail says that tmux reports no
+cursor shape. Three things still work, because they type no text on a guess: Enter for a
+complete pending message, restarts, and owner reminders, which bypass readiness.
 
 **Claude Vim.** An empty prompt looks the same in every mode, so visible text is not used:
 
@@ -104,11 +109,19 @@ defers with `codex-composer-not-ready`, before any text or Space.
 
 `vimInsertPrelude` shrinks to this rule, and other agents get no automatic prelude.
 
-**Claude dialogs.** The dialog check stays where it is today: restarts, the Space test and
-its retries. Ordinary delivery gains one narrow veto: a known cursor is hidden or outside
-the closed box, *and* `statusDialogRow` matches below it. Both together mean an overlay
-has the keyboard. With the cursor in the box, `❯ main` is status text and delivery goes
-ahead as it does now.
+**Claude dialogs.** Restarts, the Space test and its retries keep the full `statusDialogRow`
+check. Ordinary delivery also gains a check of the rows below the input, for a new message
+and for a pending one. It separates strong evidence from weak:
+
+- **Explicit confirmations block wherever the cursor is.** These are the `CHOICE_OR_KEY`
+  patterns, a question followed by answers, and the slash menu. A selection marker is
+  removed before matching, so `❯ 1. Yes`, and `❯ Yes` under a question, count.
+- **A selection marker on other text, such as `❯ main`, is not enough by itself.** It blocks
+  only when a known cursor is hidden or outside the closed box, which means that something
+  else has the keyboard.
+
+`statusDialogRow` takes one option for this, so both levels share their patterns. The
+refusal is `claude-composer-not-ready`, before any key or reservation.
 
 **Copilot Vim.** `readClaudeEditorMode` is generalized to also read
 `.github/copilot/settings.local.json`, where coord already manages `editorMode`. When it
@@ -156,8 +169,8 @@ Nothing is deleted.
 - `docs/readiness-policy.md`: keystroke safety, restart rules, Grok focus, unknown
   suggestions, changed CLI screens and the affected reason codes.
 - `docs/coord-driver.md`: how `nudgePrelude` decides on Codex and Claude Vim keys.
-- `docs/setup-workspace.md`: the Muse one-footer rule, and editor modes for Copilot and for
-  Codex on a tmux that reports no cursor shape.
+- `docs/setup-workspace.md`: the Muse one-footer rule, editor modes for Copilot, and that
+  automatic Codex delivery needs tmux 3.6 or later.
 
 ## Exact file list to be created
 
@@ -168,7 +181,7 @@ existing file.
 
 - **Parsers reused:** `stripAnsi`, `paneLines`, `PaneLine.row`, `inputRow`, `closingRule`,
   `ruledComposer`, `codexInput`, `composerLineEmpty`, `dialogRow`, `CHOICE_OR_KEY`,
-  `LABELLED_RULE`, `rowsHoldPrompt`, `wholePromptPending` and `resolveAgentLauncher`.
+  `LABELLED_RULE`, `rowsHoldPrompt` and `wholePromptPending`.
 - **Delivery reused:** `injectionGate`, `testSuggestion`, `splitSendRefusal`,
   `deliverSplitPrompt`, `typeAndSubmit`, send budgets, holds and reason codes. Only their
   predicates change, plus the Copilot prelude and when its send is reserved.
@@ -196,15 +209,18 @@ All new cases go in `test/tmux.test.ts`. Scripted captures are enough except for
    Grok. Grok holding this action's message gets no Enter without focus, with a missing
    cursor or with a malformed cursor line.
 4. **Dialogs.** Grok's pending message above `Press Enter to confirm` gets no Enter, even
-   with the cursor in the box. The existing Muse slash menu still blocks. Claude with a
-   hidden cursor above `Enter to confirm` gets nothing.
+   with the cursor in the box. Claude's pending message above `Enter to confirm`, also with
+   the cursor in the box, gets no key and no reservation. Claude's `repo` and `❯ main` rows
+   still pass with the cursor in the box, and block with it hidden. The existing Muse slash
+   menu still blocks.
 5. **Grok sidebar.** A wide pane with a status row that has no divider is sent its prompt.
    The existing permission prompt across the sidebar still blocks.
 6. **Drafts.** An unboxed Codex draft with two blank leading rows, and the cursor on its
    first row, gets no key and no reservation. A Muse draft with an indented `───` row is
    still a draft. A `❯` history row above a divider is not Muse's input.
-7. **Codex Vim.** `block` sends `i` first and `bar` does not, whatever the footer says. An
-   empty shape sends nothing, neither text nor Space, unless the launcher turns Vim off.
+7. **Codex Vim.** `block` sends `i` first and `bar` does not, whatever the footer says. With
+   a generated launcher that turns Vim off and an empty shape, neither text nor Space is
+   sent and nothing is reserved. A complete pending message still gets Enter.
 8. **Claude and Copilot Vim.** With `editorMode: "vim"`, both send `Escape`, `i`, then the
    message, never Space, and nothing during a turn. A Copilot dialog that appears after
    `Escape` stops delivery with no reservation.
@@ -225,6 +241,7 @@ All new cases go in `test/tmux.test.ts`. Scripted captures are enough except for
   running turn. The same rows above it still do.
 - Claude screens with no `❯` report `claude-no-prompt` instead of
   `claude-composer-not-ready`. Both refuse.
+- Scripted Codex sends need a cursor with a shape. The shared fixtures and runners supply it.
 - Antigravity prose cases that named the vendor only in the footer gain a banner above.
 
 Commands for the implementer, covering each changed test file in full. The default config
@@ -256,8 +273,10 @@ pnpm typecheck
 
 ## Risks and Mitigations
 
-- **Status text that looks like a dialog still waits**, except in ordinary Claude delivery.
-  Examples are numbered rows, `Press Enter` or a row starting with `❯`. It fails closed,
+- **Status text that looks like a dialog still waits.** Examples are numbered rows,
+  `Press Enter` or a row starting with `❯`, which ordinary Claude delivery alone accepts.
+  For Claude this is new: a status line that contains an instruction such as
+  `Enter to confirm` is sent its prompt today and will wait. It fails closed,
   the docs will say so, and `n` still sends. If a built-in Grok hint matches, the
   implementer exempts that exact hint, as for `shift+tab to cycle`.
 - **The cursor during active turns is unmeasured.** If Codex hides it mid-turn, a queued
@@ -268,8 +287,10 @@ pnpm typecheck
 - **Escape in Copilot interrupts a turn.** It is sent only with Vim configured, right after
   a capture that shows no turn and an empty focused box. A turn that starts between that
   capture and the key remains possible, as for every key coord sends.
-- **Codex Vim turned on by hand on a tmux without cursor shapes** is not visible if the
-  launcher turned it off at startup. The docs will say so.
+- **Automatic Codex delivery stops on tmux older than 3.6.** `cursor_shape` is missing from
+  the 3.4 and 3.5a sources and present in 3.6. On an older tmux, every new Codex message
+  waits until the owner sends it with `n` or upgrades. That is the price of never typing
+  into an unknown mode. The refusal names the cause, and the docs will give the version.
 - **Older unboxed layouts mostly lose automatic restarts.** Text below a prompt there could
   be a draft, and ending the process would destroy it. `coord skip-final-review` remains.
 - **A marker format error could hide text.** Case 9 checks real tmux output, and blank
@@ -291,7 +312,16 @@ Reviews:
 - claude `d873588028ec59a8c15586f245c03be95b6c751e`
 - antigravity `5498a236c265758142e750b8ee7405fd26607a61`
 
-All three ballots are at `00e735a8260be70717290d879976b46ed8fa63f8`.
+The three plan ballots are at `00e735a8260be70717290d879976b46ed8fa63f8`. The three
+round 1 verification ballots are at `f8c91b7140fee992a4f4f7c5a2ebb46e4779b1ab`:
+antigravity and claude approved, and codex asked for the two changes below.
+
+### Verification round 1
+
+| Change | Result | Where, or why |
+| --- | --- | --- |
+| [verification-1:codex#1] | Incorporated | Claude dialogs; test 4 covers the focused pending message and keeps `❯ main`. |
+| [verification-1:codex#2] | Incorporated | Codex Vim, and the tmux 3.6 risk; test 7 covers the generated launcher. The launcher exemption is removed. |
 
 ### Required changes
 
@@ -301,14 +331,14 @@ All three ballots are at `00e735a8260be70717290d879976b46ed8fa63f8`.
 | [ballot:antigravity#2] | Incorporated | Codex emptiness, fixtures; test 6. |
 | [ballot:antigravity#3] | Incorporated | Grok row, Grok focus and sidebar; tests 3, 4 and 5. |
 | [ballot:antigravity#4] | Incorporated | Muse row, slash-menu rule; tests 1, 4 and 6. |
-| [ballot:antigravity#5] | Incorporated, with one narrow addition | Claude dialogs, restarts; tests 1, 2 and 4. Ordinary delivery checks dialog text only when the cursor is also outside the box, to meet [ballot:codex#3]. `❯ main` still passes. |
+| [ballot:antigravity#5] | Restarts incorporated; "never ordinary delivery" replaced | Claude dialogs, restarts; tests 2 and 4. Its purpose, keeping rows like `❯ main` working, is met. [verification-1:codex#1] showed that a focused confirmation would otherwise receive Enter, so explicit confirmations now block there too. |
 | [ballot:antigravity#6] | Incorporated | Pending messages; test 1. |
 | [ballot:codex#1] | Incorporated | Edge cases in section 1, Grok focus; test 3. Height mismatch does not arise, because the row comes from `history_size`. A row outside the capture is treated as malformed. |
 | [ballot:codex#2] | Incorporated | Grok sidebar; test 5. |
 | [ballot:codex#3] | Incorporated | "The cursor selects the input" and Claude dialogs; tests 1 and 4. |
 | [ballot:codex#4] | Incorporated | Slash-menu rule; tests 1 and 4. |
 | [ballot:codex#5] | Incorporated | Final-review restarts; test 2. |
-| [ballot:codex#6] | Incorporated | Codex Vim; test 7 covers both launchers. |
+| [ballot:codex#6] | Incorporated | Codex Vim; test 7. Strengthened by [verification-1:codex#2]. |
 | [ballot:codex#7] | Conflict resolved; refusal rejected | See below. |
 | [ballot:codex#8] | Incorporated | File list and commands. |
 | [ballot:codex#9] | Incorporated | Commands. |
@@ -318,7 +348,7 @@ All three ballots are at `00e735a8260be70717290d879976b46ed8fa63f8`.
 | [ballot:claude#3] | Incorporated | Grok row; test 4. |
 | [ballot:claude#4] | Incorporated | Edge cases in section 1; test 3. |
 | [ballot:claude#5] | Incorporated | Grok sidebar; test 5. |
-| [ballot:claude#6] | Incorporated, with one narrow addition | As for [ballot:antigravity#5]. |
+| [ballot:claude#6] | Purpose met; "no check" replaced | As for [ballot:antigravity#5]. |
 | [ballot:claude#7] | Incorporated | Muse row; test 6. |
 | [ballot:claude#8] | Incorporated | Pending messages; test 1. |
 | [ballot:claude#9] | Incorporated | Final-review restarts; test 2. |
@@ -364,7 +394,7 @@ documentation files, keeps the mid-turn queue and captures the cursor shape.
 
 - C1, Copilot Vim: incorporated; test 8.
 - C2, Grok sidebar: incorporated; test 5.
-- C3, Claude's dialog check: incorporated in Claude dialogs; tests 1 and 4.
+- C3, Claude's dialog check: replaced by the two-level check in Claude dialogs; test 4.
 - C4, missing cursor: incorporated; test 3.
 - X1 to X5 and A1 to A8 concern the other plans. This plan follows the same corrections,
   apart from A4, where the slash-menu pattern is narrowed instead of dropped.
