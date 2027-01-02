@@ -41,6 +41,7 @@ import {
   isUneditedCopilotLauncher,
   removeCopilotBashWrapper,
   removeCopilotMacSandboxProfile,
+  removeCopilotTempDir,
   removeGhWrapper,
   removeGitWrapper,
   cloneIsDirty,
@@ -87,7 +88,7 @@ import {
   selectWorkspaceLocation,
   type WorkspaceLocation
 } from "./workspace.js";
-import { doctor, type DoctorReport } from "./doctor.js";
+import { doctor, DOCTOR_CODES, type DoctorFinding, type DoctorReport } from "./doctor.js";
 import { defaultTerminalBackend, type TerminalBackend } from "./terminal.js";
 import {
   removeAgentLifecycleHooks,
@@ -154,6 +155,8 @@ export type InstallOptions = {
    */
   githubAccount?: string;
   githubProfile?: GitHubProfile;
+  /** Test-only override for Copilot's external temporary directory parent. */
+  copilotTempBase?: string;
 };
 
 export type InstallResult = {
@@ -306,8 +309,21 @@ const resolveAgentSeats = (input: {
   return seat;
 });
 
-export const readPreviousConfig = (configPath: string): CoordinatorConfig | null =>
-  existsSync(configPath) ? readConfig(configPath) : null;
+export class SavedConfigError extends Error {
+  override readonly name = "SavedConfigError";
+  constructor(readonly configPath: string, message: string) {
+    super(message);
+  }
+}
+
+export const readPreviousConfig = (configPath: string): CoordinatorConfig | null => {
+  if (!existsSync(configPath)) return null;
+  try {
+    return readConfig(configPath);
+  } catch (error) {
+    throw new SavedConfigError(configPath, error instanceof Error ? error.message : String(error));
+  }
+};
 
 const requireWorktree = (path: string, description: string): string => {
   const root = worktreeRoot(path);
@@ -704,6 +720,7 @@ export const install = (options: InstallOptions): InstallResult => {
             dryRun: options.dryRun,
             home: options.home,
             env: options.env,
+            copilotTempBase: options.copilotTempBase,
             effects,
             tracked: trackedLookup(removedClone),
             kept
@@ -791,6 +808,8 @@ export type UninstallOptions = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   home?: string | null;
+  /** Test-only override for Copilot's external temporary directory parent. */
+  copilotTempBase?: string;
 };
 
 export type UninstallResult = { changes: string[]; kept: string[] };
@@ -876,6 +895,7 @@ const unwireAgentClone = (input: {
   dryRun: boolean;
   home?: string | null;
   env?: NodeJS.ProcessEnv;
+  copilotTempBase?: string;
   effects: EffectOptions;
   tracked: ReturnType<typeof trackedLookup>;
   kept: string[];
@@ -910,6 +930,15 @@ const unwireAgentClone = (input: {
   clearCloneIdentity(clone, wiring, local);
   clearCloneGitHubCredential(clone, wiring, local);
   clearCloneExclude(clone, effects);
+  if (agent.id === "copilot") {
+    const tempRemoval = removeCopilotTempDir({
+      clone,
+      baseDir: input.copilotTempBase,
+      options: wiring,
+      tracked
+    });
+    kept.push(...tempRemoval.kept);
+  }
   if (!deleteClones) {
     const profile = isGrokSeat(agent.id) ? removeGrokProfile(clone, effects, tracked) : null;
     if (profile) kept.push(`${profile} is tracked, edited or unverifiable and was left in place`);
@@ -1012,6 +1041,7 @@ function uninstallClaimed(options: UninstallOptions, workspace: NonNullable<Retu
       dryRun: options.dryRun,
       home: options.home,
       env: options.env,
+      copilotTempBase: options.copilotTempBase,
       effects,
       tracked: lookups.get(clone)!,
       kept
@@ -1153,6 +1183,10 @@ export type OnboardOptions = {
   githubAccount?: string;
   githubProfile?: GitHubProfile;
   baseBranch?: string;
+  /** Live Copilot readiness findings from `coord onboard`; omitted fails closed for Copilot rosters. */
+  copilotFindings?: DoctorFinding[];
+  /** Test-only override for Copilot's external temporary directory parent. */
+  copilotTempBase?: string;
 };
 
 export type OnboardResult = { install: InstallResult; doctor: DoctorReport };
@@ -1194,6 +1228,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
   // An explicit runtime wins; otherwise re-onboarding refreshes the registered
   // one instead of silently re-pointing the owner and clones at a new default.
   const coordRoot = resolve(options.coordRoot ?? registeredCoordRoot(productRoot) ?? join(parent, "coord-runtime"));
+  const effectiveAgents = options.agents ?? DEFAULT_AGENTS;
   const installed = install({
     installRoot: options.installRoot,
     productRoot,
@@ -1206,7 +1241,7 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     reviewedInstall: options.reviewedInstall,
     agentSettings: options.agentSettings,
     replaceCheckSettings: options.replaceCheckSettings,
-    agents: options.agents ?? DEFAULT_AGENTS,
+    agents: effectiveAgents,
     profile: options.profile ?? "consensus",
     writeProduct: false,
     vendor: false,
@@ -1219,11 +1254,24 @@ export const onboard = (options: OnboardOptions): OnboardResult => {
     ...(options.home === undefined ? {} : { home: options.home }),
     ...(options.env === undefined ? {} : { env: options.env }),
     githubProfile: options.githubProfile,
-    ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount })
+    ...(options.githubAccount === undefined ? {} : { githubAccount: options.githubAccount }),
+    ...(options.copilotTempBase === undefined ? {} : { copilotTempBase: options.copilotTempBase })
   });
+  const copilotFindings: DoctorFinding[] | undefined = !effectiveAgents.includes("copilot")
+    ? options.copilotFindings
+    : options.copilotFindings ?? [
+        {
+          class: "toolchain",
+          code: DOCTOR_CODES.toolchain,
+          subject: "copilot",
+          message: "Copilot access was not checked during onboarding.",
+          remediation: "Run `coord onboard` so Copilot sign-in and model access are verified before registration."
+        }
+      ];
   const report = doctor({
     coordRoot, productRoot, home: options.home,
     ...(options.env === undefined ? {} : { env: options.env }),
+    ...(copilotFindings === undefined ? {} : { copilotFindings }),
     terminalProfileHost: options.terminalProfiles === false ? null : options.terminalProfileHost
   });
   if (report.exitCode === 0) {

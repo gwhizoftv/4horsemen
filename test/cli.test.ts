@@ -34,7 +34,7 @@ import { TmuxController } from "../src/tmux.js";
 import { BareMirror } from "../src/mirror.js";
 import type { OpenOwnerAgentClientsResult, TerminalAdapter, TerminalBackend } from "../src/terminal.js";
 import { DOCTOR_CODES, type doctor, type DoctorReport } from "../src/doctor.js";
-import { install, packageVersion, type onboard } from "../src/install.js";
+import { install, onboard as realOnboard, packageVersion, type onboard } from "../src/install.js";
 import { OWNER_WORKSPACE_CONFIG_KEY } from "../src/workspace.js";
 import { assertGrokLaunchReady, checkGrokHost } from "../src/grokSandbox.js";
 import { observeAgentLifecycle, readAgentLifecycle } from "../src/agentLifecycle.js";
@@ -42,6 +42,18 @@ import { syncAgentLifecycleHooks } from "../src/agentHookSync.js";
 import { effectOptions, writeAgentLauncher, writeGitWrapper } from "../src/setupWorkspace.js";
 import { ingestContainmentProbe } from "../src/shellGuard.js";
 import { renderGitHubIssueSnapshot } from "../src/githubIssue.js";
+import { localConfigGet } from "../src/gitExec.js";
+import { isPathInside } from "../src/paths.js";
+import {
+  CLAIM_PROBE_TIMEOUT_MS,
+  observationToCommand,
+  parseLinuxProcessFiles,
+  parseMacProcessReply,
+  processCommandAsync,
+  processCommandSync
+} from "../src/processIdentity.js";
+import { readCopilotAccess, type CopilotAccessReader } from "../src/copilotAccess.js";
+import { createServer } from "node:net";
 import { plainClone } from "./support/plainClones.js";
 import { addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, localProduct, tempDirectory, tempProject } from "./support/installFixture.js";
 import { ensureBuilt, git as fixtureGit, makeLocalProduct, repoRoot, writeDeclaration, type LocalProduct } from "./support/workspaceFixture.js";
@@ -786,20 +798,152 @@ it("recognizes a live coordinator across caller locales with non-ASCII arguments
   expect(result.status, result.stderr).toBe(0);
 });
 
-it("distinguishes an invisible PID from an unavailable ps for claims and observers", async () => {
+it("identifies a child with UTF-8, tab, newline, and empty arguments, matches ps when available, and returns empty for a vanished PID", async () => {
+  const root = mkdtempSync(join(tmpdir(), "coord-proc-id-"));
+  roots.push(root);
+  const child = spawn(
+    process.execPath,
+    ["-e", "process.stdin.resume()", "josé", "a\tb", "c\nd", "", "tail"],
+    { stdio: ["pipe", "ignore", "ignore"] }
+  );
+  const exited = new Promise<void>((resolveExit) => child.once("close", () => resolveExit()));
+  try {
+    const pid = child.pid!;
+    const syncCmd = processCommandSync(pid);
+    const asyncCmd = await processCommandAsync(pid);
+    expect(syncCmd).toBeTruthy();
+    expect(asyncCmd).toBe(syncCmd);
+
+    const ps = spawnSync("ps", ["-ww", "-p", String(pid), "-o", "command="], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" }
+    });
+    if (ps.status === 0) {
+      expect(syncCmd).toBe(ps.stdout.trim());
+      expect(asyncCmd).toBe(ps.stdout.trim());
+    }
+
+    const token = "11111111-2222-4333-8444-555555555555";
+    const row = { issue: 1, purpose: "coordinator" as const, owner: true, token, pid, command: syncCmd!, pane: null };
+    const coordDir = join(root, "coordinators");
+    mkdirSync(coordDir, { recursive: true });
+    writeFileSync(join(coordDir, `1-${token}.json`), JSON.stringify(row));
+    expect(liveRunner(row)).toBe(true);
+    expect(await observeRunner(root, 1)).toEqual(row);
+
+    const wrong = { ...row, command: `${syncCmd} different` };
+    writeFileSync(join(coordDir, `1-${token}.json`), JSON.stringify(wrong));
+    expect(liveRunner(wrong)).toBe(false);
+    expect(await observeRunner(root, 1)).toBeUndefined();
+
+    child.stdin.end();
+    await exited;
+    expect(processCommandSync(pid)).toBe("");
+    expect(await processCommandAsync(pid)).toBe("");
+  } finally {
+    child.stdin.end();
+    await exited;
+  }
+});
+
+it("distinguishes an invisible PID from an unavailable process reader for claims and observers", async () => {
+  const myUid = process.getuid?.() ?? 501;
+  const otherUid = myUid + 1;
+  const targetPid = 42424;
+
+  // Shared parser coverage (macOS & Linux) under EPERM and alive presence probes.
+  expect(observationToCommand(parseMacProcessReply(targetPid, Buffer.from(`PROC ${targetPid} 2 ${otherUid} ${otherUid} ${targetPid} 1.0\n`), { myUid, presence: () => "eperm" }))).toBe("");
+  expect(observationToCommand(parseMacProcessReply(targetPid, Buffer.from(`PROC ${targetPid} 5 ${myUid} ${myUid} ${targetPid} 1.0\n`), { myUid, presence: () => "eperm" }))).toBe("");
+  expect(observationToCommand(parseMacProcessReply(targetPid, Buffer.from("SHORT 120\n"), { myUid, presence: () => "eperm" }))).toBeNull();
+  expect(observationToCommand(parseMacProcessReply(targetPid, Buffer.from(`PROC ${targetPid + 1} 2 ${myUid} ${myUid} ${targetPid + 1} 1.0\n`), { myUid, presence: () => "eperm" }))).toBeNull();
+  expect(observationToCommand(parseMacProcessReply(targetPid, Buffer.from(`PROC ${targetPid} 2 ${myUid} ${myUid} ${targetPid} 1.0\nNOARGS 22\n`), { myUid, presence: () => "eperm" }))).toBeNull();
+  expect(observationToCommand(parseMacProcessReply(targetPid, Buffer.from("MISSING\n"), { myUid, presence: () => "alive" }))).toBeNull();
+
+  const linuxStat = (pid: number, state: string) =>
+    `${pid} (node) ${state} 1 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 12345 0 0`;
+  const linuxStatus = (uid: number) => `Name:\tnode\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`;
+  expect(observationToCommand(parseLinuxProcessFiles(targetPid, { stat: linuxStat(targetPid, "S"), status: linuxStatus(otherUid), cmdline: Buffer.from("node\0"), bootId: "boot-1" }, { myUid }))).toBe("");
+  expect(observationToCommand(parseLinuxProcessFiles(targetPid, { stat: linuxStat(targetPid, "Z"), status: linuxStatus(myUid), cmdline: null, bootId: "boot-1" }, { myUid }))).toBe("");
+  expect(observationToCommand(parseLinuxProcessFiles(targetPid, { stat: "short", status: linuxStatus(myUid), cmdline: Buffer.from("node\0"), bootId: "boot-1" }, { myUid }))).toBeNull();
+  expect(observationToCommand(parseLinuxProcessFiles(targetPid, { stat: linuxStat(targetPid + 1, "S"), status: linuxStatus(myUid), cmdline: Buffer.from("node\0"), bootId: "boot-1" }, { myUid }))).toBeNull();
+  expect(observationToCommand(parseLinuxProcessFiles(targetPid, { stat: linuxStat(targetPid, "S"), status: linuxStatus(myUid), cmdline: null, bootId: "boot-1" }, { myUid }))).toBeNull();
+
+  if (process.platform !== "darwin") return;
+
   const { paths, owner } = runnerFixture();
   const root = paths.coordRoot;
+  const pid = owner.row.pid;
   const kill = vi.spyOn(process, "kill").mockImplementation(() => {
     throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
   });
-  vi.stubEnv("PATH", root);
+  let mode: "other-user" | "zombie" | "short" | "noargs" | "timeout" | "missing" = "other-user";
+  const observedSyncTimeouts: Array<number | undefined> = [];
+  const observedAsyncTimeouts: Array<number | undefined> = [];
+  const origSpawnSync = childProcess.spawnSync;
+  const origExecFile = childProcess.execFile;
+  const replyFor = (): { error?: NodeJS.ErrnoException; status: number | null; stdout: Buffer } => {
+    if (mode === "other-user") return { status: 0, stdout: Buffer.from(`PROC ${pid} 2 ${otherUid} ${otherUid} ${pid} 1.0\n`) };
+    if (mode === "zombie") return { status: 0, stdout: Buffer.from(`PROC ${pid} 5 ${myUid} ${myUid} ${pid} 1.0\n`) };
+    if (mode === "short") return { status: 0, stdout: Buffer.from("SHORT 64\n") };
+    if (mode === "noargs") return { status: 0, stdout: Buffer.from(`PROC ${pid} 2 ${myUid} ${myUid} ${pid} 1.0\nNOARGS 22\n`) };
+    if (mode === "timeout") {
+      return { error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT", killed: true }), status: null, stdout: Buffer.alloc(0) };
+    }
+    return { error: Object.assign(new Error("missing perl"), { code: "ENOENT" }), status: null, stdout: Buffer.alloc(0) };
+  };
+  const spawnSpy = vi.spyOn(childProcess, "spawnSync").mockImplementation(((command: string, args?: readonly string[], options?: Record<string, unknown>) => {
+    if (command === "/usr/bin/perl") {
+      observedSyncTimeouts.push(options?.timeout as number | undefined);
+      const reply = replyFor();
+      return { pid: 0, output: [], stderr: Buffer.alloc(0), signal: null, ...reply };
+    }
+    return origSpawnSync(command, args as string[], options as never);
+  }) as typeof childProcess.spawnSync);
+  const execSpy = vi.spyOn(childProcess, "execFile").mockImplementation(((command: string, args: unknown, options: unknown, callback?: unknown) => {
+    if (command === "/usr/bin/perl") {
+      const opts = (typeof options === "function" ? undefined : options) as { timeout?: number } | undefined;
+      const cb = (typeof options === "function" ? options : callback) as (err: Error | null, stdout: Buffer, stderr: Buffer) => void;
+      observedAsyncTimeouts.push(opts?.timeout);
+      const reply = replyFor();
+      queueMicrotask(() => cb(reply.error ?? null, reply.stdout, Buffer.alloc(0)));
+      return {} as ReturnType<typeof childProcess.execFile>;
+    }
+    return (origExecFile as (...params: unknown[]) => ReturnType<typeof childProcess.execFile>)(command, args, options, callback);
+  }) as typeof childProcess.execFile);
+  syncBuiltinESMExports();
   try {
-    expect(liveRunner(owner.row)).toBe(true);
-    expect(await observeRunner(root, 1)).toEqual(owner.row);
-    writeFileSync(join(root, "ps"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    mode = "other-user";
     expect(liveRunner(owner.row)).toBe(false);
     expect(await observeRunner(root, 1)).toBeUndefined();
-  } finally { vi.unstubAllEnvs(); kill.mockRestore(); owner.release(); }
+
+    mode = "zombie";
+    expect(liveRunner(owner.row)).toBe(false);
+    expect(await observeRunner(root, 1)).toBeUndefined();
+
+    for (const keepMode of ["short", "noargs", "timeout", "missing"] as const) {
+      mode = keepMode;
+      expect(liveRunner(owner.row)).toBe(true);
+      expect(await observeRunner(root, 1)).toEqual(owner.row);
+    }
+
+    for (const failClaimMode of ["timeout", "missing"] as const) {
+      mode = failClaimMode;
+      const claimRoot = mkdtempSync(join(tmpdir(), "coord-claim-fail-"));
+      roots.push(claimRoot);
+      expect(() => claimRunner(claimRoot, 1, "coordinator")).toThrow("Cannot identify the coordinator process.");
+    }
+
+    expect(observedSyncTimeouts.length).toBeGreaterThan(0);
+    expect(observedAsyncTimeouts.length).toBeGreaterThan(0);
+    expect(observedSyncTimeouts.every((timeout) => timeout === CLAIM_PROBE_TIMEOUT_MS)).toBe(true);
+    expect(observedAsyncTimeouts.every((timeout) => timeout === CLAIM_PROBE_TIMEOUT_MS)).toBe(true);
+  } finally {
+    spawnSpy.mockRestore();
+    execSpy.mockRestore();
+    syncBuiltinESMExports();
+    kill.mockRestore();
+    owner.release();
+  }
 });
 
 it("hosts a paused run on an isolated tmux server, follows redirected output and stops on q or explicit detach", async ctx => {
@@ -1291,7 +1435,7 @@ it("polls and follows without blocking ps, and rechecks the exact claim on each 
     // A reused PID must still fail the asynchronous command check.
     expect(await followRunner(paths, dead, vi.fn(), undefined,
       async () => ({ code: 17, output: "stopped" }))).toBe(17);
-    expect(sync.mock.calls.some(([command]) => command === "ps")).toBe(false);
+    expect(sync.mock.calls.some(([command]) => command === "ps" || command === "/usr/bin/perl")).toBe(false);
   } finally {
     sync.mockRestore();
     syncBuiltinESMExports();
@@ -4424,6 +4568,194 @@ describe("CLI — install, doctor, and the hook bridge", () => {
     expect(codexQuota).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    {
+      name: "default saved when nothing is configured and mai-code-2 is enabled",
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "mai-code-2", policyState: "enabled" }], modelsError: null }),
+      expectedModel: "mai-code-2",
+      expectedFindings: [] as string[],
+      expectedSource: "coord default, saved in"
+    },
+    {
+      name: "saved model beats COPILOT_MODEL and settings.json",
+      savedModel: "gpt-5.4",
+      env: { COPILOT_MODEL: "env-model" },
+      settingsJson: JSON.stringify({ model: "settings-model" }),
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "gpt-5.4", policyState: "enabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: [] as string[],
+      expectedSource: "gpt-5.4 ("
+    },
+    {
+      name: "COPILOT_MODEL beats settings.json",
+      env: { COPILOT_MODEL: "env-model" },
+      settingsJson: JSON.stringify({ model: "settings-model" }),
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "env-model", policyState: "enabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: [] as string[],
+      expectedSource: "env-model (COPILOT_MODEL)"
+    },
+    {
+      name: "settings.json model used when env and saved are absent",
+      settingsJson: JSON.stringify({ model: "settings-model" }),
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "settings-model", policyState: "enabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: [] as string[],
+      expectedSource: "settings-model ("
+    },
+    {
+      name: "auto while signed out emits both model and sign-in findings and marks access unchecked",
+      env: { COPILOT_MODEL: "auto" },
+      reader: async () => ({ status: "ok" as const, isAuthenticated: false, authType: null, login: null, models: [], modelsError: "JSON-RPC error -32603" }),
+      expectedModel: undefined,
+      expectedFindings: ["COPILOT_MODEL", "copilot login", "access is unchecked"],
+      expectedSource: "auto (COPILOT_MODEL)"
+    },
+    {
+      name: "unreadable settings.json reports file and saves nothing",
+      settingsJson: "{not-json",
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "mai-code-2", policyState: "enabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: ["settings.json"],
+      expectedSource: "unreadable"
+    },
+    {
+      name: "non-string model in settings.json reports file and saves nothing",
+      settingsJson: JSON.stringify({ model: 42 }),
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "mai-code-2", policyState: "enabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: ["settings.json"],
+      expectedSource: "unreadable"
+    },
+    {
+      name: "unlisted model lists usable ids and saves nothing",
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "gpt-5.4", policyState: "enabled" }, { id: "claude-sonnet-4", policyState: "disabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: ["unavailable", "gpt-5.4"],
+      expectedSource: "coord default, not saved"
+    },
+    {
+      name: "disabled policy state requires enabling first",
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "mai-code-2", policyState: "disabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: ["disabled", "must be enabled"],
+      expectedSource: "coord default, not saved"
+    },
+    {
+      name: "unconfigured policy state requires enabling first",
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "mai-code-2", policyState: "unconfigured" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: ["unconfigured", "must be enabled"],
+      expectedSource: "coord default, not saved"
+    },
+    {
+      name: "no usable answer reports reason, unchecked status, and retry command",
+      reader: async () => ({ status: "unavailable" as const, reason: "CLI timed out" }),
+      expectedModel: undefined,
+      expectedFindings: ["CLI timed out", "unchecked", "coord onboard"],
+      expectedSource: "coord default, not saved"
+    },
+    {
+      name: "custom provider always blocks even when signed in and enabled",
+      env: { COPILOT_PROVIDER_BASE_URL: "http://127.0.0.1:9/v1" },
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "mai-code-2", policyState: "enabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: ["COPILOT_PROVIDER_BASE_URL", "Unset"],
+      expectedSource: "coord default, not saved"
+    },
+    {
+      name: "no home without token skips reader and marks unchecked",
+      noHome: true,
+      reader: async () => ({ status: "ok" as const, isAuthenticated: true, authType: "oauth", login: "octocat", models: [{ id: "mai-code-2", policyState: "enabled" }], modelsError: null }),
+      expectedModel: undefined,
+      expectedFindings: ["unchecked", "COPILOT_GITHUB_TOKEN"],
+      expectedSource: "coord default, not saved"
+    }
+  ])("onboard Copilot readiness decision: $name", async (row) => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    const home = row.noHome ? null : tempDirectory().workspaceRoot;
+    if (home !== null && row.settingsJson !== undefined) {
+      mkdirSync(join(home, ".copilot"), { recursive: true });
+      writeFileSync(join(home, ".copilot", "settings.json"), row.settingsJson);
+    }
+    if (row.savedModel !== undefined) {
+      const w = configuredWorkspace({ ...f, agents: ["copilot"], config: { origin } });
+      w.config.agents[0]!.model = row.savedModel;
+      w.save(w.config);
+    }
+    const copilotAccess = vi.fn<CopilotAccessReader>(row.reader);
+    const out: string[] = [];
+    const args = setupArgs("onboard", f).map((v) => (v === "claude" ? "copilot" : v));
+    expect(await runCli(args, {
+      home,
+      processRunner: defaultBranchRunner,
+      workspaceCommands,
+      copilotAccess,
+      io: { env: row.env ?? {}, stdout: (line) => out.push(line), stderr: () => undefined }
+    })).toBe(0);
+    const call = workspaceCommands.onboard.mock.lastCall?.[0];
+    expect(call?.agentSettings?.copilotModel).toBe(row.expectedModel);
+    expect(out.join("")).toContain(row.expectedSource);
+    const findingsText = (call?.copilotFindings ?? []).map((item) => `${item.message} ${item.remediation}`).join("\n");
+    if (row.expectedFindings.length === 0) {
+      expect(call?.copilotFindings).toEqual([]);
+    } else {
+      for (const expected of row.expectedFindings) expect(findingsText).toContain(expected);
+      if (row.name.includes("auto while signed out")) expect(findingsText).not.toContain("unavailable");
+    }
+    if (row.noHome) expect(copilotAccess).not.toHaveBeenCalled();
+  });
+
+  it("never calls copilotAccess for rosters without Copilot, and reports model + sign-in remedies for saved auto in flat and nested workspaces", async () => {
+    const f = describedProduct(), workspaceCommands = recordedCommands();
+    const copilotAccess = vi.fn<CopilotAccessReader>(async () => ({
+      status: "ok",
+      isAuthenticated: false,
+      authType: null,
+      login: null,
+      models: [],
+      modelsError: "JSON-RPC error -32603"
+    }));
+    expect(await runCli(setupArgs("onboard", f), {
+      home: null,
+      processRunner: defaultBranchRunner,
+      workspaceCommands,
+      copilotAccess,
+      io: { env: {}, stdout: () => undefined, stderr: () => undefined }
+    })).toBe(0);
+    expect(copilotAccess).not.toHaveBeenCalled();
+
+    for (const layout of ["flat", "nested"] as const) {
+      const fx = describedProduct();
+      const cmds = recordedCommands();
+      const targetConfig = layout === "flat"
+        ? fx.configPath
+        : join(fx.coordRoot, "workspaces", "myserver", "config.json");
+      const w = configuredWorkspace({ ...fx, configPath: targetConfig, agents: ["copilot"], config: { origin } });
+      const raw = JSON.parse(readFileSync(w.configPath, "utf8")) as { agents: Array<Record<string, unknown>> };
+      raw.agents[0]!.model = "auto";
+      const invalidText = `${JSON.stringify(raw, null, 2)}\n`;
+      writeFileSync(w.configPath, invalidText);
+
+      const err: string[] = [];
+      const args = setupArgs("onboard", fx).map((v) => (v === "claude" ? "copilot" : v));
+      const code = await runCli(args, {
+        home: tempDirectory().workspaceRoot,
+        processRunner: defaultBranchRunner,
+        workspaceCommands: cmds,
+        copilotAccess,
+        io: { env: {}, stdout: () => undefined, stderr: (line) => err.push(line) }
+      });
+      expect(code).toBe(2);
+      const stderr = err.join("");
+      expect(stderr).toContain("concrete model id, not 'auto'");
+      expect(stderr).toContain("Choose a concrete model id");
+      expect(stderr).toContain("copilot login");
+      expect(cmds.onboard).not.toHaveBeenCalled();
+      expect(readFileSync(w.configPath, "utf8")).toBe(invalidText);
+    }
+  });
+
   it.each(["onboard", "install", "muse"] as const)("rejects stale %s decisions before wiring clones", async mode => {
     const f = describedProduct(), id = mode === "muse" ? "muse" : "codex";
     const w = configuredWorkspace({ ...f, agents: [id], config: { origin } });
@@ -5430,11 +5762,14 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
     expect(runnerCalls.some((argv) => argv[5] === "copilot" && argv[7] === "update")).toBe(false);
 
     // 5. Changing $COPILOT_HOME/settings.json later does not change frozen model returned by copilot-launch.
+    const copilotTempBase = join(f.product.workspaceRoot, "copilot-tmp-base");
+    mkdirSync(copilotTempBase, { recursive: true });
     writeFileSync(join(f.home, ".copilot/settings.json"), JSON.stringify({ model: "other-model" }));
     config.agents[0]!.effort = "low";
     writeFileSync(f.configPath, JSON.stringify(config));
     const launchOut: string[] = [];
     expect(await runCli(["copilot-launch", "--clone", f.clone], {
+      copilotTempBase,
       io: { stdout: (line) => launchOut.push(line), stderr: () => undefined, env: { ...process.env, COORD_ISSUE: "1", COORD_MANUAL: "" } }
     })).toBe(0);
     const lines = launchOut.join("").trim().split("\n");
@@ -5443,6 +5778,14 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
     expect(lines).toContain("allow_shell=pnpm");
     expect(lines).not.toContain("allow_shell=bash");
     expect(lines.some((line) => line.startsWith("launcher=") && line.endsWith("start-copilot.sh"))).toBe(true);
+    const tmpLine = lines.find((line) => line.startsWith("tmp="));
+    expect(tmpLine).toBeDefined();
+    const preparedTmp = tmpLine!.slice("tmp=".length);
+    expect(existsSync(preparedTmp)).toBe(true);
+    expect(statSync(preparedTmp).isDirectory()).toBe(true);
+    expect(statSync(preparedTmp).mode & 0o777).toBe(0o700);
+    expect(isPathInside(realpathSync(f.clone), preparedTmp)).toBe(false);
+    expect(isPathInside(realpathSync(copilotTempBase), preparedTmp)).toBe(true);
 
     // Manual mode copilot-launch prints manual when hook-clean.
     const manualOut: string[] = [];
@@ -5486,6 +5829,7 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
     const sepAgentRuntime = agentRuntimePaths(sepPaths, "copilot");
     const sepOut: string[] = [];
     expect(await runCli(["copilot-launch", "--clone", f.clone], {
+      copilotTempBase,
       io: {
         stdout: (line) => sepOut.push(line),
         stderr: () => undefined,
@@ -5502,6 +5846,7 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
     expect(sepOut.join("")).toContain(`coord_root=${realpathSync(sepPaths.coordRoot)}`);
     // Partial or mismatched COORD_COPILOT_* locations fail closed.
     expect(await runCli(["copilot-launch", "--clone", f.clone], {
+      copilotTempBase,
       io: {
         stdout: () => undefined,
         stderr: () => undefined,
@@ -5534,22 +5879,230 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
     })).toBe(2);
   });
 
-  it("forwards io.env (such as COPILOT_HOME and COPILOT_GITHUB_TOKEN) through CLI onboard, install, and uninstall to trust sync and doctor", async () => {
+  const writeCopilotAccessStub = (stubPath: string): void => {
+    writeFileSync(
+      stubPath,
+      `#!/usr/bin/env node
+const fs = require("node:fs");
+if (process.argv.includes("--version")) {
+  process.stdout.write("GitHub Copilot CLI 1.0.129.\\n");
+  process.exit(0);
+}
+if (process.env.STUB_ENV_OUT) {
+  fs.writeFileSync(process.env.STUB_ENV_OUT, JSON.stringify({
+    GH_TOKEN: process.env.GH_TOKEN ?? null,
+    GITHUB_TOKEN: process.env.GITHUB_TOKEN ?? null,
+    GH_ENTERPRISE_TOKEN: process.env.GH_ENTERPRISE_TOKEN ?? null,
+    GITHUB_ENTERPRISE_TOKEN: process.env.GITHUB_ENTERPRISE_TOKEN ?? null,
+    COPILOT_GITHUB_TOKEN: process.env.COPILOT_GITHUB_TOKEN ?? null,
+    HOME: process.env.HOME ?? null,
+    COPILOT_HOME: process.env.COPILOT_HOME ?? null,
+    GH_CONFIG_DIR: process.env.GH_CONFIG_DIR ?? null
+  }));
+}
+const mode = process.env.STUB_MODE || "ok";
+if (mode === "hang") {
+  process.stdin.resume();
+  return;
+}
+const frame = (obj) => {
+  const body = Buffer.from(JSON.stringify(obj), "utf8");
+  return Buffer.concat([Buffer.from("Content-Length: " + body.length + "\\r\\n\\r\\n", "ascii"), body]);
+};
+let buf = Buffer.alloc(0);
+const seen = [];
+const respond = () => {
+  if (mode === "malformed-secret") {
+    const raw = Buffer.from('{"secret":"TOP_SECRET_DO_NOT_ECHO_999" broken', "utf8");
+    process.stdout.write(Buffer.concat([Buffer.from("Content-Length: " + raw.length + "\\r\\n\\r\\n", "ascii"), raw]));
+    return;
+  }
+  if (mode === "signed-out") {
+    process.stdout.write(frame({ jsonrpc: "2.0", id: 1, result: { isAuthenticated: false } }));
+    process.stdout.write(frame({ jsonrpc: "2.0", id: 2, error: { code: -32603, message: "Not authenticated" } }));
+    return;
+  }
+  if (mode === "gh-cli") {
+    process.stdout.write(frame({ jsonrpc: "2.0", id: 1, result: { isAuthenticated: true, authType: "gh-cli", login: "octocat" } }));
+    process.stdout.write(frame({ jsonrpc: "2.0", id: 2, result: { models: [{ id: "mai-code-2", policy: { state: "enabled" } }] } }));
+    return;
+  }
+  const f2 = frame({
+    jsonrpc: "2.0",
+    id: 2,
+    result: {
+      models: [
+        { id: "mai-code-2", policy: { state: "enabled" } },
+        { id: "gpt-5.4", policy: { state: "enabled" } },
+        { id: "beta-model", policy: { state: "unconfigured" } },
+        { id: "disabled-model", policy: { state: "disabled" } }
+      ]
+    }
+  });
+  const f1 = frame({ jsonrpc: "2.0", id: 1, result: { isAuthenticated: true, authType: "oauth", login: "octocat-josé" } });
+  if (mode === "split-out-of-order") {
+    const combined = Buffer.concat([f2, f1]);
+    const cuts = [7, 25, f2.length - 5, f2.length + 12, combined.length];
+    let pos = 0;
+    const next = () => {
+      if (cuts.length === 0) return;
+      const end = cuts.shift();
+      process.stdout.write(combined.subarray(pos, end));
+      pos = end;
+      if (cuts.length > 0) setTimeout(next, 5);
+    };
+    next();
+    return;
+  }
+  process.stdout.write(f1);
+  process.stdout.write(f2);
+};
+process.stdin.on("data", (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  while (true) {
+    const idx = buf.indexOf("\\r\\n\\r\\n");
+    if (idx < 0) break;
+    const m = /content-length:\\s*(\\d+)/i.exec(buf.subarray(0, idx).toString("ascii"));
+    if (!m) process.exit(1);
+    const len = Number(m[1]);
+    if (buf.length < idx + 4 + len) break;
+    seen.push(JSON.parse(buf.subarray(idx + 4, idx + 4 + len).toString("utf8")));
+    buf = buf.subarray(idx + 4 + len);
+    if (seen.length === 2) respond();
+  }
+});
+`,
+      { mode: 0o755 }
+    );
+  };
+
+  it("readCopilotAccess handles split/out-of-order frames, signed-out/gh-cli/policy/malformed/timeout, token stripping, and home=null isolation", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "coord-copilot-access-test-"));
+    roots.push(dir);
+    const stubBin = join(dir, "bin");
+    const home = join(dir, "home");
+    const inheritedCopilotHome = join(dir, "inherited-copilot-home");
+    mkdirSync(stubBin, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    mkdirSync(inheritedCopilotHome, { recursive: true });
+    const sentinel = join(inheritedCopilotHome, "sentinel.txt");
+    writeFileSync(sentinel, "unchanged-sentinel\n");
+    writeCopilotAccessStub(join(stubBin, "copilot"));
+
+    const envOut = join(dir, "stub-env.json");
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      PATH: `${stubBin}:${process.env.PATH ?? ""}`,
+      HOME: home,
+      STUB_ENV_OUT: envOut,
+      GH_TOKEN: "repo-gh-token",
+      GITHUB_TOKEN: "repo-github-token",
+      GH_ENTERPRISE_TOKEN: "repo-ghe-token",
+      GITHUB_ENTERPRISE_TOKEN: "repo-githube-token"
+    };
+
+    // 1. Split & out-of-order frames, policy state passthrough, repo tokens stripped.
+    const splitResult = await readCopilotAccess({
+      home,
+      installRoot: repoRoot,
+      env: { ...baseEnv, STUB_MODE: "split-out-of-order" }
+    });
+    expect(splitResult).toEqual({
+      status: "ok",
+      isAuthenticated: true,
+      authType: "oauth",
+      login: "octocat-josé",
+      models: [
+        { id: "mai-code-2", policyState: "enabled" },
+        { id: "gpt-5.4", policyState: "enabled" },
+        { id: "beta-model", policyState: "unconfigured" },
+        { id: "disabled-model", policyState: "disabled" }
+      ],
+      modelsError: null
+    });
+    const recordedEnv = JSON.parse(readFileSync(envOut, "utf8")) as Record<string, string | null>;
+    expect(recordedEnv.GH_TOKEN).toBeNull();
+    expect(recordedEnv.GITHUB_TOKEN).toBeNull();
+    expect(recordedEnv.GH_ENTERPRISE_TOKEN).toBeNull();
+    expect(recordedEnv.GITHUB_ENTERPRISE_TOKEN).toBeNull();
+
+    // 2. Signed-out error and gh-cli fallback.
+    const signedOut = await readCopilotAccess({ home, installRoot: repoRoot, env: { ...baseEnv, STUB_MODE: "signed-out" } });
+    expect(signedOut).toMatchObject({ status: "ok", isAuthenticated: false, models: [], modelsError: "JSON-RPC error -32603" });
+
+    const ghCli = await readCopilotAccess({ home, installRoot: repoRoot, env: { ...baseEnv, STUB_MODE: "gh-cli" } });
+    expect(ghCli).toMatchObject({ status: "ok", isAuthenticated: false, authType: "gh-cli" });
+
+    // 3. Secret inside a malformed reply is kept out of the error message.
+    const malformed = await readCopilotAccess({ home, installRoot: repoRoot, env: { ...baseEnv, STUB_MODE: "malformed-secret" } });
+    expect(malformed.status).toBe("unavailable");
+    if (malformed.status === "unavailable") expect(malformed.reason).not.toContain("TOP_SECRET_DO_NOT_ECHO_999");
+
+    // 4. Hang stopped promptly by a short timeout.
+    const hung = await readCopilotAccess({ home, installRoot: repoRoot, timeoutMs: 300, env: { ...baseEnv, STUB_MODE: "hang" } });
+    expect(hung.status).toBe("unavailable");
+
+    // 5. home=null with inherited COPILOT_HOME holding a sentinel:
+    //    (a) without COPILOT_GITHUB_TOKEN, stub never starts and sign-in is unchecked.
+    rmSync(envOut, { force: true });
+    const noHomeNoTokEnv: NodeJS.ProcessEnv = { ...baseEnv, COPILOT_HOME: inheritedCopilotHome, STUB_MODE: "ok" };
+    delete noHomeNoTokEnv.COPILOT_GITHUB_TOKEN;
+    const noHomeNoTok = await readCopilotAccess({ home: null, installRoot: repoRoot, env: noHomeNoTokEnv });
+    expect(noHomeNoTok).toMatchObject({ status: "unavailable", noHomeToken: true });
+    expect(existsSync(envOut)).toBe(false);
+
+    //    (b) with COPILOT_GITHUB_TOKEN, child sees one private dir as HOME and COPILOT_HOME; inherited dir untouched; private dir deleted afterwards.
+    const noHomeWithTok = await readCopilotAccess({
+      home: null,
+      installRoot: repoRoot,
+      env: { ...noHomeNoTokEnv, COPILOT_GITHUB_TOKEN: "tok-explicit" }
+    });
+    expect(noHomeWithTok).toMatchObject({ status: "ok", isAuthenticated: true });
+    const isolatedEnv = JSON.parse(readFileSync(envOut, "utf8")) as Record<string, string | null>;
+    expect(isolatedEnv.HOME).toBeTruthy();
+    expect(isolatedEnv.COPILOT_HOME).toBe(isolatedEnv.HOME);
+    expect(isolatedEnv.COPILOT_HOME).not.toBe(inheritedCopilotHome);
+    expect(existsSync(isolatedEnv.HOME!)).toBe(false);
+    expect(readFileSync(sentinel, "utf8")).toBe("unchanged-sentinel\n");
+  });
+
+  it("verifies real Copilot onboarding end-to-end with redirected GitHub origin, custom-provider block, mai-code-2 default freeze, and env forwarding", async () => {
     const product = makeLocalProduct("plain");
     productFixtures.push(product);
     const bareOrigin = join(product.workspaceRoot, "origin.git");
+    const githubOrigin = "https://github.com/example/copilot-onboard.git";
     fixtureGit(product.workspaceRoot, "init", "--bare", "-q", bareOrigin);
     fixtureGit(product.productRoot, "remote", "add", "origin", bareOrigin);
     fixtureGit(product.productRoot, "push", "-q", "-u", "origin", "main");
+    fixtureGit(product.productRoot, "remote", "set-url", "origin", githubOrigin);
+    fixtureGit(product.productRoot, "update-ref", "refs/remotes/origin/main", "HEAD");
+
     const home = join(product.workspaceRoot, "home");
     const customCopilotHome = join(product.workspaceRoot, "custom-copilot-home");
     const stubBin = join(product.workspaceRoot, "stub-bin");
+    const copilotTempBase = join(product.workspaceRoot, "copilot-tmp-base");
     mkdirSync(home, { recursive: true });
     mkdirSync(customCopilotHome, { recursive: true });
     mkdirSync(stubBin, { recursive: true });
-    writeFileSync(join(stubBin, "copilot"), "#!/bin/sh\necho 'GitHub Copilot CLI 1.0.129.'\n", { mode: 0o755 });
+    mkdirSync(copilotTempBase, { recursive: true });
+    writeFileSync(join(home, ".gitconfig"), `[url ${JSON.stringify(bareOrigin)}]\n\tinsteadOf = ${githubOrigin}\n`);
+    const settingsPath = join(customCopilotHome, "settings.json");
+    const initialSettings = `${JSON.stringify({ theme: "dark" }, null, 2)}\n`;
+    writeFileSync(settingsPath, initialSettings);
+    writeCopilotAccessStub(join(stubBin, "copilot"));
+
     const coordRoot = join(product.workspaceRoot, "coord-runtime");
     const declarePath = writeDeclaration(product.workspaceRoot, { checks: [], verify: { precommit: [], prepush: [] } }, "copilot-env");
+    const unusedPort = await new Promise<number>((resolvePort, rejectPort) => {
+      const server = createServer();
+      server.once("error", rejectPort);
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        const port = typeof address === "object" && address ? address.port : 0;
+        server.close(() => resolvePort(port));
+      });
+    });
+
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       HOME: home,
@@ -5557,47 +6110,146 @@ describe("Copilot CLI startup, copilot-launch, and coord next --protocol", () =>
       COPILOT_GITHUB_TOKEN: "tok-copilot-env",
       PATH: `${stubBin}:${process.env.PATH ?? ""}`
     };
-    const out: string[] = [];
-    const err: string[] = [];
-    await runCli(
-      ["onboard", product.productRoot, "--coord-runtime", coordRoot, "--agents", "copilot", "--profile", "solo", "--base-branch", "main", "--declare", declarePath, "--no-terminal-profiles"],
-      {
-        home,
-        terminalProfileHost: null,
-        io: { env, stdout: (line) => out.push(line), stderr: (line) => err.push(line) }
-      }
-    );
-    const combined = out.join("") + err.join("");
-    // onboard's post-install doctor received io.env (found stub copilot on PATH and COPILOT_GITHUB_TOKEN).
-    expect(combined).not.toContain("GitHub Copilot CLI (`copilot`) was not found");
-    expect(combined).not.toContain("Run `copilot login`");
-    const trustConfigPath = join(customCopilotHome, "config.json");
-    expect(existsSync(trustConfigPath)).toBe(true);
-    const trusted = (JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders;
-    expect(trusted).toHaveLength(1);
-    expect(trusted[0]).toContain("copilot");
+    delete env.COPILOT_MODEL;
+    delete env.COPILOT_PROVIDER_BASE_URL;
 
-    // Uninstall via CLI also forwards io.env so provenance-bound trust removal sees COPILOT_HOME.
-    const uninstallCode = await runCli(
-      ["uninstall", "--product", product.productRoot, "--coord-runtime", coordRoot],
-      {
-        home,
-        io: { env, stdout: () => undefined, stderr: () => undefined }
-      }
-    );
-    expect(uninstallCode).toBe(0);
-    expect((JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders).toEqual([]);
-
-    // install via CLI also forwards io.env to syncAgentTrust.
-    const installCode = await runCli(
-      ["install", "--product", product.productRoot, "--coord-runtime", coordRoot, "--agents", "copilot", "--profile", "solo", "--base-branch", "main", "--declare", declarePath, "--no-terminal-profiles"],
-      {
-        home,
+    vi.stubEnv("HOME", home);
+    try {
+      // 1. Direct `onboard()` call without copilotFindings fails closed: blocking finding, no "Onboarded", no registration, no saved model.
+      const directLogs: string[] = [];
+      const direct = realOnboard({
+        installRoot: repoRoot,
+        productRoot: product.productRoot,
+        coordRoot,
+        agents: ["copilot"],
+        profile: "solo",
+        baseBranch: "main",
+        declarePath,
+        terminalProfiles: false,
         terminalProfileHost: null,
+        home,
+        env,
+        copilotTempBase,
+        log: (line) => directLogs.push(line)
+      });
+      expect(direct.doctor.exitCode).toBe(DOCTOR_CODES.toolchain);
+      expect(direct.doctor.findings).toContainEqual(expect.objectContaining({
+        code: DOCTOR_CODES.toolchain,
+        subject: "copilot",
+        message: expect.stringContaining("not checked")
+      }));
+      expect(directLogs.join("")).not.toContain("Onboarded ");
+      expect(localConfigGet(product.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBeNull();
+      expect(readConfig(direct.install.configPath).agents[0]!.model).toBeUndefined();
+
+      // 2. Real `coord onboard` with unreachable loopback COPILOT_PROVIDER_BASE_URL fails with ONLY the custom-provider finding.
+      const provOut: string[] = [];
+      const provErr: string[] = [];
+      const provCode = await runCli(
+        ["onboard", product.productRoot, "--coord-runtime", coordRoot, "--agents", "copilot", "--profile", "solo", "--base-branch", "main", "--declare", declarePath, "--no-terminal-profiles"],
+        {
+          home,
+          copilotTempBase,
+          terminalProfileHost: null,
+          io: {
+            env: { ...env, COPILOT_PROVIDER_BASE_URL: `http://127.0.0.1:${unusedPort}/v1` },
+            stdout: (line) => provOut.push(line),
+            stderr: (line) => provErr.push(line)
+          }
+        }
+      );
+      expect(provCode).toBe(DOCTOR_CODES.toolchain);
+      const provCombined = provOut.join("") + provErr.join("");
+      expect(provCombined).toContain("1 finding(s)");
+      expect(provCombined).toContain("COPILOT_PROVIDER_BASE_URL");
+      expect(provCombined).toContain("Unset COPILOT_PROVIDER_BASE_URL");
+      expect(provCombined).not.toContain("Onboarded ");
+      expect(localConfigGet(product.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBeNull();
+      expect(readConfig(direct.install.configPath).agents[0]!.model).toBeUndefined();
+
+      // 3. Unset provider and run `coord onboard` again -> exit 0, saves mai-code-2, leaves settings.json untouched, freezes mai-code-2 on start.
+      const okOut: string[] = [];
+      const okErr: string[] = [];
+      const okCode = await runCli(
+        ["onboard", product.productRoot, "--coord-runtime", coordRoot, "--agents", "copilot", "--profile", "solo", "--base-branch", "main", "--declare", declarePath, "--no-terminal-profiles"],
+        {
+          home,
+          copilotTempBase,
+          terminalProfileHost: null,
+          io: { env, stdout: (line) => okOut.push(line), stderr: (line) => okErr.push(line) }
+        }
+      );
+      const okCombined = okOut.join("") + okErr.join("");
+      expect(okCode, okCombined).toBe(0);
+      expect(okCombined).toContain("Onboarded ");
+      expect(okCombined).toContain("Copilot model: mai-code-2 (coord default, saved in ");
+      expect(localConfigGet(product.productRoot, OWNER_WORKSPACE_CONFIG_KEY)).toBe(direct.install.configPath);
+      expect(readConfig(direct.install.configPath).agents[0]!.model).toBe("mai-code-2");
+      expect(readFileSync(settingsPath, "utf8")).toBe(initialSettings);
+
+      const startRunner: ProcessRunner = async (argv) => {
+        if (argv[0] === "bash" && argv[5] === "copilot") {
+          return { exitCode: 0, stdout: "GitHub Copilot CLI 1.0.129.\n", stderr: "" };
+        }
+        return successfulStartGit(argv);
+      };
+      expect(await runCli(["start", "1", "--profile", "solo", "--config", direct.install.configPath, "--coord-runtime", coordRoot], {
+        home,
+        makeRunLoop: fakeLoop,
+        processRunner: startRunner,
         io: { env, stdout: () => undefined, stderr: () => undefined }
-      }
-    );
-    expect(installCode).toBe(0);
-    expect((JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders).toHaveLength(1);
+      })).toBe(0);
+      expect(readStartState(issueRuntimePaths(coordRoot, 1)).agents[0]!.model).toBe("mai-code-2");
+
+      // 4. Re-onboard with a different saved model and verify it is preserved.
+      const editedConfig = readConfig(direct.install.configPath);
+      editedConfig.agents[0]!.model = "gpt-5.4";
+      writeFileSync(direct.install.configPath, JSON.stringify(editedConfig, null, 2));
+      const keepOut: string[] = [];
+      const keepCode = await runCli(
+        ["onboard", product.productRoot, "--coord-runtime", coordRoot, "--agents", "copilot", "--profile", "solo", "--base-branch", "main", "--declare", declarePath, "--no-terminal-profiles"],
+        {
+          home,
+          copilotTempBase,
+          terminalProfileHost: null,
+          io: { env, stdout: (line) => keepOut.push(line), stderr: () => undefined }
+        }
+      );
+      expect(keepCode).toBe(0);
+      expect(readConfig(direct.install.configPath).agents[0]!.model).toBe("gpt-5.4");
+      expect(keepOut.join("")).toContain(`Copilot model: gpt-5.4 (${direct.install.configPath})`);
+
+      // Trust sync + uninstall + install still forward io.env cleanly.
+      const trustConfigPath = join(customCopilotHome, "config.json");
+      expect(existsSync(trustConfigPath)).toBe(true);
+      const trusted = (JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders;
+      expect(trusted).toHaveLength(1);
+      expect(trusted[0]).toContain("copilot");
+
+      const uninstallCode = await runCli(
+        ["uninstall", "--product", product.productRoot, "--coord-runtime", coordRoot],
+        {
+          home,
+          copilotTempBase,
+          io: { env, stdout: () => undefined, stderr: () => undefined }
+        }
+      );
+      expect(uninstallCode).toBe(0);
+      expect((JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders).toEqual([]);
+
+      const installCode = await runCli(
+        ["install", "--product", product.productRoot, "--coord-runtime", coordRoot, "--agents", "copilot", "--profile", "solo", "--base-branch", "main", "--declare", declarePath, "--no-terminal-profiles"],
+        {
+          home,
+          copilotTempBase,
+          terminalProfileHost: null,
+          io: { env, stdout: () => undefined, stderr: () => undefined }
+        }
+      );
+      expect(installCode).toBe(0);
+      expect((JSON.parse(readFileSync(trustConfigPath, "utf8")) as { trustedFolders: string[] }).trustedFolders).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

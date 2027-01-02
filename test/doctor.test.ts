@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { repairHelper } from "../src/xtermOwnerUi.js";
 import { DOCTOR_CODES, doctor, inspectStartupAgent, renderDoctorReport } from "../src/doctor.js";
+import { sandboxProcessProbe } from "../src/processIdentity.js";
 import { effectOptions, writeCopilotBashWrapper, writeGhWrapper } from "../src/setupWorkspace.js";
 import { initializeOperationalState, readConfig, writeCursorsState, type StartState, type WorkspaceDeclaration } from "../src/state.js";
 import { createIssueRuntime, issueRuntimePaths } from "../src/paths.js";
@@ -580,5 +581,37 @@ describe("coord doctor — broken clones and configs", () => {
     });
     expect(tamperedLauncher.findings).toContainEqual(expect.objectContaining({ code: DOCTOR_CODES.launcher, subject: launcherPath }));
     writeFileSync(launcherPath, origLauncher, { mode: 0o755 });
+
+    // 9. Sandbox process-identification check fails on a failing probe command and on an empty-output probe both inside and outside.
+    const defaultProbe = sandboxProcessProbe(process.pid);
+    if (defaultProbe !== null) {
+      const failingProbe = doctor({
+        coordRoot: fixture.coordRoot,
+        productRoot: fixture.productRoot,
+        home,
+        env: { ...baseEnv, COPILOT_GITHUB_TOKEN: "ghu_copilot_token" },
+        copilotSandboxProbe: { command: "/bin/sh", args: ["-c", "exit 1"], parse: defaultProbe.parse }
+      });
+      expect(failingProbe.findings).toContainEqual(expect.objectContaining({
+        code: DOCTOR_CODES.toolchain,
+        subject: "copilot",
+        message: expect.stringContaining("Process identification is unavailable inside Copilot's sandbox"),
+        remediation: expect.stringContaining("process identification")
+      }));
+
+      const emptyProbe = doctor({
+        coordRoot: fixture.coordRoot,
+        productRoot: fixture.productRoot,
+        home,
+        env: { ...baseEnv, COPILOT_GITHUB_TOKEN: "ghu_copilot_token" },
+        copilotSandboxProbe: { command: "/bin/sh", args: ["-c", "exit 0"], parse: defaultProbe.parse }
+      });
+      expect(emptyProbe.findings).toContainEqual(expect.objectContaining({
+        code: DOCTOR_CODES.toolchain,
+        subject: "copilot",
+        message: expect.stringContaining("Process identification is unavailable inside Copilot's sandbox"),
+        remediation: expect.stringContaining("process identification")
+      }));
+    }
   });
 });

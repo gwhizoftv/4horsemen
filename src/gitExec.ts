@@ -119,8 +119,18 @@ export const localConfigUnset = (clone: string, key: string): void => {
   }
 };
 
-export const isGitWorktree = (path: string): boolean =>
-  git(path, "rev-parse", "--is-inside-work-tree").stdout.trim() === "true";
+export const isGitWorktree = (path: string): boolean => {
+  const dotGit = lstatSync(join(path, ".git"), { throwIfNoEntry: false });
+  if (!dotGit || dotGit.isSymbolicLink() || (!dotGit.isDirectory() && !dotGit.isFile())) return false;
+  const root = worktreeRoot(path);
+  if (root === null) return false;
+  try {
+    if (realpathSync(root) !== realpathSync(path)) return false;
+  } catch {
+    return false;
+  }
+  return git(path, "rev-parse", "--is-inside-work-tree").stdout.trim() === "true";
+};
 
 export const worktreeRoot = (path: string): string | null => {
   const result = git(path, "rev-parse", "--show-toplevel");

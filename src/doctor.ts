@@ -6,6 +6,7 @@ import { git, readLocalConfig, trackedLookup, worktreeRoot } from "./gitExec.js"
 import { canonicalSourceDigest, hookLocation, inspectCloneHooks, readHookManifest } from "./hookSync.js";
 import { CLI_ENTRY_KEY, INSTALL_ROOT_KEY, resolveHookBinding, resolvesExecutable, unresolvableCommands, WORKSPACE_CONFIG_KEY } from "./hookPolicy.js";
 import { inspectCopilotAuth } from "./agentTrust.js";
+import type { SandboxProcessProbe } from "./processIdentity.js";
 import { githubRepositoryFromOrigin } from "./githubIssue.js";
 import {
   assertManagedCopilotBashWrapper,
@@ -547,6 +548,10 @@ export type DoctorOptions = {
   home?: string | null;
   productRoot?: string;
   project?: string;
+  /** Pre-computed live Copilot onboarding findings; replaces the offline sign-in check when provided. */
+  copilotFindings?: DoctorFinding[];
+  /** Test-only override for the sandbox process-identification probe. */
+  copilotSandboxProbe?: SandboxProcessProbe;
 };
 
 export const doctor = (options: DoctorOptions): DoctorReport => {
@@ -639,41 +644,47 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
   const copilotSeat = config.agents.find((agent) => agent.id === "copilot");
   const copilotFindings: DoctorFinding[] = [];
   if (copilotSeat !== undefined) {
-    const copilotClone = cloneOf(configPath, copilotSeat.root);
-    const localBin = effectiveHome === null ? "" : join(resolve(effectiveHome), ".local", "bin");
-    const copilotEnv: NodeJS.ProcessEnv = {
-      ...env,
-      PATH: localBin ? `${localBin}:${env.PATH ?? ""}` : (env.PATH ?? "")
-    };
-    const hasCopilotCli = resolvesExecutable("copilot", existsSync(copilotClone) ? copilotClone : dirname(configPath), copilotEnv);
-    if (!hasCopilotCli) {
-      copilotFindings.push(
-        finding(
-          "toolchain",
-          "copilot",
-          "GitHub Copilot CLI (`copilot`) was not found on PATH (including ~/.local/bin).",
-          "Install GitHub Copilot CLI (https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli), then run `copilot login`."
-        )
-      );
-    } else if (effectiveHome !== null) {
-      const auth = inspectCopilotAuth(effectiveHome, env);
-      if (auth.status === "missing" || auth.status === "stale") {
+    if (options.copilotFindings !== undefined) {
+      copilotFindings.push(...options.copilotFindings);
+    } else {
+      const copilotClone = cloneOf(configPath, copilotSeat.root);
+      const localBin = effectiveHome === null ? "" : join(resolve(effectiveHome), ".local", "bin");
+      const copilotEnv: NodeJS.ProcessEnv = {
+        ...env,
+        PATH: localBin ? `${localBin}:${env.PATH ?? ""}` : (env.PATH ?? "")
+      };
+      const hasCopilotCli = resolvesExecutable("copilot", existsSync(copilotClone) ? copilotClone : dirname(configPath), copilotEnv);
+      if (!hasCopilotCli) {
         copilotFindings.push(
           finding(
             "toolchain",
             "copilot",
-            auth.reason,
-            "Run `copilot login` (or set COPILOT_GITHUB_TOKEN) to authenticate GitHub Copilot CLI independently of repo GH_TOKEN."
+            "GitHub Copilot CLI (`copilot`) was not found on PATH (including ~/.local/bin).",
+            "Install GitHub Copilot CLI (https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli), then run `copilot login`."
           )
         );
-      } else if (auth.status === "saved-unverified") {
-        warnings.push(
-          `Copilot CLI login metadata for '${auth.login}' is present in ${auth.configPath}, but OS credential-store token validity is not verified offline.`
-        );
+      } else if (effectiveHome !== null) {
+        const auth = inspectCopilotAuth(effectiveHome, env);
+        if (auth.status === "missing" || auth.status === "stale") {
+          copilotFindings.push(
+            finding(
+              "toolchain",
+              "copilot",
+              auth.reason,
+              "Run `copilot login` (or set COPILOT_GITHUB_TOKEN) to authenticate GitHub Copilot CLI independently of repo GH_TOKEN."
+            )
+          );
+        } else if (auth.status === "saved-unverified") {
+          warnings.push(
+            `Copilot CLI login metadata for '${auth.login}' is present in ${auth.configPath}, but OS credential-store token validity is not verified offline.`
+          );
+        }
       }
     }
     try {
-      checkCopilotSandboxHost(env);
+      checkCopilotSandboxHost(env, process.platform, {
+        ...(options.copilotSandboxProbe === undefined ? {} : { processProbe: options.copilotSandboxProbe })
+      });
     } catch (error) {
       copilotFindings.push(
         finding(
@@ -681,8 +692,8 @@ export const doctor = (options: DoctorOptions): DoctorReport => {
           "copilot",
           error instanceof Error ? error.message : String(error),
           process.platform === "darwin"
-            ? "Ensure /usr/bin/sandbox-exec is available and permitted on this macOS host."
-            : "Install bubblewrap (bwrap) and verify `bwrap --ro-bind / / --dev /dev --proc /proc -- /bin/true` succeeds."
+            ? "Ensure /usr/bin/sandbox-exec and /usr/bin/perl process identification are available and permitted on this macOS host."
+            : "Install bubblewrap (bwrap) and verify `bwrap --ro-bind / / --dev /dev --proc /proc -- /bin/true` and /proc process identification succeed."
         )
       );
     }

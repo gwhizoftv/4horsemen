@@ -828,13 +828,31 @@ coord onboard /path/to/app --agents codex,claude,copilot
   wrapper (leaving `gh auth` untouched), and `COPILOT_DISABLE_LOGIN_SHELL_ENV=1`
   prevents Copilot's login-shell capture from clobbering `.coord/bin` on `PATH`
   or re-injecting repo tokens.
+- **Onboarding check, default model & custom-provider limit:** During
+  `coord onboard` with `copilot` in the roster, coord runs a single read-only
+  JSON-RPC check against `copilot --headless --no-auto-update --stdio` (with
+  repo tokens stripped and logs plus `GH_CONFIG_DIR` redirected to a temporary
+  private directory that is always deleted) to verify Copilot's own sign-in
+  (never counting `authType: "gh-cli"`) and access to the chosen model. If no
+  model is configured in workspace `config.json` (`agents[].model`),
+  `COPILOT_MODEL`, or `$COPILOT_HOME/settings.json` (`model`), coord checks
+  `mai-code-2` and saves it in workspace `config.json` only when all three
+  checks (configured model, sign-in, and enabled model access) pass. Existing
+  configured values are never overwritten, invalid or unreadable settings block
+  onboarding rather than falling back to the default, and `$COPILOT_HOME/settings.json`
+  is never written. When `COPILOT_PROVIDER_BASE_URL` is set, Copilot's model
+  query does not reach the custom provider, so `coord onboard` reports a
+  blocking finding (unset custom provider variables and rerun `coord onboard`);
+  already-onboarded workspaces continue to work at issue start because issue
+  start does not run this onboarding check.
 - **Concrete frozen model:** Before starting an issue with Copilot, configure a
   concrete model id (never `"auto"` and never omitted) in workspace
   `config.json` (`agents[].model`), `COPILOT_MODEL`, or `$COPILOT_HOME/settings.json`
-  (`model`). Pick a model from Copilot's `/model` list that differs from your
-  other agents. Coordination freezes that model in `start.json` and passes it
-  literally with `--model <id>` on initial launch and dead-pane repair even if
-  `config.json` or `$COPILOT_HOME/settings.json` changes later.
+  (`model`), or let `coord onboard` save `mai-code-2` when available. Pick a
+  model from Copilot's `/model` list that differs from your other agents.
+  Coordination freezes that model in `start.json` and passes it literally with
+  `--model <id>` on initial launch and dead-pane repair even if `config.json`
+  or `$COPILOT_HOME/settings.json` changes later.
 - **Version recording without self-update:** `start-copilot.sh` sets
   `COPILOT_AUTO_UPDATE=false` and passes `--no-auto-update`. Fresh issue start
   records `copilot --version` into `start.agentVersions` without running
@@ -859,7 +877,15 @@ coord onboard /path/to/app --agents codex,claude,copilot
   all child processes run inside an OS-enforced least-privilege boundary:
   `bwrap --ro-bind / /` with read-only masked `coordRoot`/`completesRoot` on
   Linux (verified on Ubuntu 24.04) and `/usr/bin/sandbox-exec` with
-  `(deny file-write*)` and read-blocked runtime roots on macOS. If Copilot's
+  `(deny file-write*)` and read-blocked runtime roots on macOS.
+  Sandboxed shell commands receive `TMPDIR` pointing to a private (`0700`)
+  external directory under `/tmp` (`coord-copilot-<uid>-<clone-hash>`) outside
+  the clone so temporary repositories created under `$TMPDIR` never inherit the
+  clone's Git discovery; ownership is bound to a random 128-bit `.coord-owner`
+  symlink inside that directory matching the protected `.coord/bin/copilot-tmp`
+  record in the clone, so routine `/tmp` cleaning can recreate an empty
+  directory while nonempty replacements are refused and preserved across launch
+  and uninstall. If Copilot's
   built-in file reader declines `action.md` or `protocol.md` outside `--add-dir`,
   `coord next --issue <n>` and `coord next --issue <n> --protocol` provide a
   read-only fallback without changing default `coord next` output. Manual mode
@@ -879,19 +905,22 @@ coord onboard /path/to/app --agents codex,claude,copilot
   empty closed `❯` composer box and re-check the pane between typing and
   `Enter` (never sending `Escape`, never typing over owner drafts, trust
   dialogs, permission prompts, running turns, or unrecognized layouts; owner
-  `n` / `/steer!` remain available). `coord doctor` checks missing `copilot`,
-  missing/stale sign-in (ignoring `GH_TOKEN`/`GITHUB_TOKEN`, and warning when
-  keychain metadata cannot be verified offline), hook conflicts, wrapper
-  integrity, and host sandbox support. Killing Copilot mid-action projects
-  `gone` and `coord attach` relaunches it with the frozen model to finish the
-  action.
+  `n` / `/steer!` remain available). Plain `coord doctor` remains offline and
+  checks missing `copilot`, missing/stale sign-in (ignoring `GH_TOKEN`/`GITHUB_TOKEN`,
+  and warning when keychain metadata cannot be verified offline), hook
+  conflicts, wrapper integrity, host sandbox support, and that kernel process
+  identification (`sysctl` via `/usr/bin/perl` on macOS, procfs on Linux)
+  returns matching command, process group, and start time both outside and
+  inside Copilot's sandbox (without invoking setuid `ps`). Killing Copilot
+  mid-action projects `gone` and `coord attach` relaunches it with the frozen
+  model to finish the action.
 
 #### Live verification record
 
 | Host | Copilot CLI version | Containment & sandbox | Delivery & recovery | Notes |
 | --- | --- | --- | --- | --- |
 | Ubuntu 24.04 | `GitHub Copilot CLI 1.0.129.` | `bwrap` (`--ro-bind / /`) + `preToolUse` + `.coord/bin/git` verified in isolated tests | Pending live owner consensus run | `unshare --user` blocked by stock AppArmor (`restrict_unprivileged_userns=1`), so `bwrap` is used instead of Copilot's built-in MXC `--sandbox` |
-| macOS | Pending live owner run | `/usr/bin/sandbox-exec` + `preToolUse` + `.coord/bin/git` | Pending live owner consensus run | Record tested version and results after live acceptance run |
+| macOS | `GitHub Copilot CLI 1.0.129.` (signed-out & stub checks); signed-in `coord onboard` pending owner run | `/usr/bin/sandbox-exec` + `preToolUse` + `.coord/bin/git` + sandbox `sysctl` process identity + external `TMPDIR` verified in isolated tests | Pending live owner consensus run | Live signed-in `coord onboard` check (verifying live `models.list` payload and `mai-code-2` policy state) remains pending owner confirmation |
 
 ### Grok Build
 

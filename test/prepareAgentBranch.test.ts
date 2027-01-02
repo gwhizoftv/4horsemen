@@ -556,6 +556,49 @@ describe("makeAgentClonesBaseReady", () => {
     expect(outcome.map(({ action }) => action)).toEqual(["skipped-missing", "skipped-missing"]);
   });
 
+  it("treats a plain subfolder inside an enclosing repository as skipped-missing without modifying the enclosing repo", () => {
+    const { clone: enclosing, baseline } = seedLocalClone();
+    const trackedEdit = "# edited tracked file\n";
+    writeFileSync(join(enclosing, "AGENTS.md"), trackedEdit);
+    writeFileSync(join(enclosing, "untracked.txt"), "keep untracked\n");
+    const subfolder = join(enclosing, "plain-subfolder");
+    mkdirSync(subfolder);
+    const beforeBranch = branchOf(enclosing);
+    const beforeHead = headOf(enclosing);
+
+    const prepared = prepareAgentIssueBranches({
+      agents: [{ id: "claude", root: subfolder }],
+      issue: 9,
+      branchTemplate: "issue-{issue}/{agent}",
+      baselineSha: baseline,
+      baseBranch: "main"
+    });
+    expect(prepared).toEqual([
+      { agent: "claude", clone: subfolder, branch: "issue-9/claude", action: "skipped-missing" }
+    ]);
+
+    const baseReady = makeAgentClonesBaseReady({
+      agents: [{ id: "claude", root: subfolder }],
+      issue: 9,
+      branchTemplate: "issue-{issue}/{agent}",
+      baseBranch: "main",
+      discardPolicy: "force-wipe"
+    });
+    expect(baseReady[0]?.action).toBe("skipped-missing");
+
+    const manualReady = makeManualClonesBaseReady({
+      agents: [{ id: "claude", root: subfolder }],
+      baseBranch: "main",
+      phase: "apply"
+    });
+    expect(manualReady[0]?.action).toBe("skipped-missing");
+
+    expect(branchOf(enclosing)).toBe(beforeBranch);
+    expect(headOf(enclosing)).toBe(beforeHead);
+    expect(readFileSync(join(enclosing, "AGENTS.md"), "utf8")).toBe(trackedEdit);
+    expect(readFileSync(join(enclosing, "untracked.txt"), "utf8")).toBe("keep untracked\n");
+  });
+
   it("audits a completed discard when a later base checkout fails", () => {
     const { clone, baseline } = seedClone();
     startIssue({ clone, baseline });

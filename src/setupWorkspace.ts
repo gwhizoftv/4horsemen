@@ -1,9 +1,10 @@
-import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { lstatSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { sha256 } from "./hash.js";
+import { SANDBOX_PROBE_TIMEOUT_MS, sandboxProcessProbe, type SandboxProcessProbe } from "./processIdentity.js";
 import { proposeToolchainPolicy, withInstallCheck } from "./projectChecks.js";
 import { dependencyExcludes, retainedDependencyExclude } from "./dependencyInstall.js";
 import {
@@ -204,6 +205,7 @@ export type AgentSettingChoices = {
   reviewed: AgentConfig[] | null;
   codexQuota?: AgentConfig["codexQuota"];
   museDelivery?: "pull" | "both";
+  copilotModel?: string;
 };
 
 const settingGroups = {
@@ -239,6 +241,8 @@ function agentSettings(input: WorkspaceConfigInput, agent: AgentConfig, saved?: 
     let value = agent[key];
     if (key === "codexQuota" && agent.id === "codex" && input.agentSettings?.codexQuota !== undefined) {
       value = input.agentSettings.codexQuota;
+    } else if (key === "model" && agent.id === "copilot" && old === undefined && input.agentSettings?.copilotModel !== undefined) {
+      value = input.agentSettings.copilotModel;
     } else if (key === "delivery" && agent.id === "muse" && old === "pull") {
       value = input.agentSettings?.museDelivery ?? "pull";
       if (!input.agentSettings?.museDelivery) input.log?.("[WARN] Muse keeps pull (possibly an old default). Set delivery to both to allow automatic typing.\n");
@@ -818,8 +822,264 @@ export const GH_WRAPPER_RELATIVE_PATH = ".coord/bin/gh";
 export const GH_WRAPPER_MARKER = "# coord-managed-gh-wrapper";
 export const COPILOT_BASH_WRAPPER_RELATIVE_PATH = ".coord/bin/copilot-bash";
 export const COPILOT_BASH_WRAPPER_MARKER = "# coord-managed-copilot-bash-wrapper";
+export const COPILOT_TMP_RECORD_RELATIVE_PATH = ".coord/bin/copilot-tmp";
+export const COPILOT_TMP_RECORD_HEADING = "# coord-managed-copilot-tmp-v1";
+export const COPILOT_TMP_MARKER_NAME = ".coord-owner";
 export const COPILOT_SANDBOX_PROFILE_RELATIVE_PATH = ".coord/copilot-sandbox.sb";
 export const COPILOT_SANDBOX_PROFILE_MARKER = "; coord-managed-copilot-sandbox-v1 sha256=";
+
+const COPILOT_TMP_TOKEN_PATTERN = /^[a-f0-9]{32}$/;
+
+const existingOrResolved = (target: string): string =>
+  existsSync(target) ? realpathSync(target) : resolve(target);
+
+export const copilotTempDirPath = (clone: string, baseDir?: string): string => {
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    throw new Error("Copilot temporary directories require a POSIX user id.");
+  }
+  const realClone = realpathSync(clone);
+  const rawBase = baseDir ?? "/tmp";
+  const base = realpathSync(rawBase);
+  return join(base, `coord-copilot-${uid}-${sha256(realClone).slice(0, 16)}`);
+};
+
+type CopilotTempRecordStatus =
+  | { kind: "missing"; recordPath: string }
+  | { kind: "valid"; recordPath: string; path: string; token: string }
+  | { kind: "untrusted"; recordPath: string; reason: string };
+
+const inspectCopilotTempRecord = (
+  clone: string,
+  expectedPath: string,
+  tracked: TrackedLookup
+): CopilotTempRecordStatus => {
+  const recordPath = join(clone, COPILOT_TMP_RECORD_RELATIVE_PATH);
+  try {
+    assertNoSymlink(clone, recordPath);
+  } catch {
+    return { kind: "untrusted", recordPath, reason: "is reached through or is a symbolic link" };
+  }
+  if (tracked(recordPath)) {
+    return { kind: "untrusted", recordPath, reason: "is tracked by Git" };
+  }
+  const stat = lstatSync(recordPath, { throwIfNoEntry: false });
+  if (!stat) return { kind: "missing", recordPath };
+  if (!stat.isFile()) {
+    return { kind: "untrusted", recordPath, reason: "is not a regular file" };
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(recordPath, "utf8");
+  } catch {
+    return { kind: "untrusted", recordPath, reason: "is unreadable" };
+  }
+  const lines = raw.replace(/\r?\n$/, "").split("\n");
+  if (
+    lines.length !== 3 ||
+    lines[0] !== COPILOT_TMP_RECORD_HEADING ||
+    lines[1] !== expectedPath ||
+    !COPILOT_TMP_TOKEN_PATTERN.test(lines[2] ?? "")
+  ) {
+    return {
+      kind: "untrusted",
+      recordPath,
+      reason: "was not written by coord or does not match the expected Copilot temporary directory"
+    };
+  }
+  return { kind: "valid", recordPath, path: lines[1]!, token: lines[2]! };
+};
+
+const readCopilotOwnerMarker = (
+  dir: string
+): { kind: "missing" } | { kind: "valid"; token: string } | { kind: "invalid" } => {
+  const markerPath = join(dir, COPILOT_TMP_MARKER_NAME);
+  const stat = lstatSync(markerPath, { throwIfNoEntry: false });
+  if (!stat) return { kind: "missing" };
+  if (!stat.isSymbolicLink()) return { kind: "invalid" };
+  const target = readlinkSync(markerPath);
+  return COPILOT_TMP_TOKEN_PATTERN.test(target) ? { kind: "valid", token: target } : { kind: "invalid" };
+};
+
+const ensureCopilotOwnerMarker = (dir: string): string => {
+  const markerPath = join(dir, COPILOT_TMP_MARKER_NAME);
+  const candidate = randomBytes(16).toString("hex");
+  try {
+    symlinkSync(candidate, markerPath);
+    return candidate;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    const existing = readCopilotOwnerMarker(dir);
+    if (existing.kind === "valid") return existing.token;
+    throw new Error(`Copilot temporary directory ${dir} has an invalid ownership marker. Move ${dir} aside and retry.`);
+  }
+};
+
+const writeCopilotTempRecord = (clone: string, recordPath: string, dirPath: string, token: string): void => {
+  mkdirSync(dirname(recordPath), { recursive: true, mode: 0o755 });
+  assertNoSymlink(clone, recordPath);
+  const staged = `${recordPath}.${randomUUID()}.tmp`;
+  const body = `${COPILOT_TMP_RECORD_HEADING}\n${dirPath}\n${token}\n`;
+  writeFileSync(staged, body, { flag: "wx", mode: 0o600 });
+  try {
+    renameSync(staged, recordPath);
+  } finally {
+    rmSync(staged, { force: true });
+  }
+};
+
+const isOwnedPrivateDirectory = (stat: Stats, uid: number): boolean =>
+  !stat.isSymbolicLink() && stat.isDirectory() && stat.uid === uid && (stat.mode & 0o7777) === 0o700;
+
+export const prepareCopilotTempDir = (input: {
+  clone: string;
+  coordRoot: string;
+  completesRoot: string;
+  baseDir?: string;
+  tracked?: TrackedLookup;
+}): string => {
+  const uid = process.getuid?.();
+  if (uid === undefined) {
+    throw new Error("Copilot temporary directories require a POSIX user id.");
+  }
+  const realClone = realpathSync(input.clone);
+  const expectedPath = copilotTempDirPath(realClone, input.baseDir);
+  const forbiddenRoots: Array<[string, string]> = [
+    ["the clone", realClone],
+    ["coordRoot", existingOrResolved(input.coordRoot)],
+    ["completesRoot", existingOrResolved(input.completesRoot)]
+  ];
+  for (const [label, root] of forbiddenRoots) {
+    if (isPathInside(expectedPath, root) || isPathInside(root, expectedPath)) {
+      throw new Error(
+        `Copilot temporary directory ${expectedPath} overlaps ${label} (${root}). Refusing to prepare it.`
+      );
+    }
+  }
+  if (worktreeRoot(dirname(expectedPath)) !== null) {
+    throw new Error(
+      `Copilot temporary directory ${expectedPath} cannot live inside a Git worktree.`
+    );
+  }
+  const tracked = input.tracked ?? trackedLookup(realClone);
+  const record = inspectCopilotTempRecord(realClone, expectedPath, tracked);
+  if (record.kind === "untrusted") {
+    throw new Error(
+      `Copilot temporary directory record ${record.recordPath} ${record.reason}. Move it aside (or remove it from Git) and retry.`
+    );
+  }
+
+  let created = false;
+  try {
+    mkdirSync(expectedPath, { mode: 0o700 });
+    chmodSync(expectedPath, 0o700);
+    created = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+
+  if (created) {
+    const token = ensureCopilotOwnerMarker(expectedPath);
+    writeCopilotTempRecord(realClone, record.recordPath, expectedPath, token);
+    return expectedPath;
+  }
+
+  const stat = lstatSync(expectedPath);
+  if (!isOwnedPrivateDirectory(stat, uid)) {
+    throw new Error(
+      `Copilot temporary directory ${expectedPath} is not a private (0700) directory owned by this user. Move ${expectedPath} aside and retry.`
+    );
+  }
+  if (worktreeRoot(expectedPath) !== null) {
+    throw new Error(
+      `Copilot temporary directory ${expectedPath} is inside a Git worktree. Move ${expectedPath} aside and retry.`
+    );
+  }
+  const marker = readCopilotOwnerMarker(expectedPath);
+  if (record.kind === "valid" && marker.kind === "valid" && marker.token === record.token) {
+    return expectedPath;
+  }
+  const entries = readdirSync(expectedPath);
+  const isEmptyOrMarkerOnly =
+    entries.length === 0 ||
+    (entries.length === 1 && entries[0] === COPILOT_TMP_MARKER_NAME && marker.kind === "valid");
+  if (!isEmptyOrMarkerOnly) {
+    throw new Error(
+      `Copilot temporary directory ${expectedPath} already exists with unverified contents. Move ${expectedPath} aside and retry.`
+    );
+  }
+  const token = marker.kind === "valid" ? marker.token : ensureCopilotOwnerMarker(expectedPath);
+  writeCopilotTempRecord(realClone, record.recordPath, expectedPath, token);
+  return expectedPath;
+};
+
+export const removeCopilotTempDir = (input: {
+  clone: string;
+  baseDir?: string;
+  options: EffectOptions;
+  tracked?: TrackedLookup;
+}): { kept: string[] } => {
+  const uid = process.getuid?.();
+  if (uid === undefined) return { kept: [] };
+  const realClone = realpathSync(input.clone);
+  const rawBase = input.baseDir ?? "/tmp";
+  const canonicalBase = existingOrResolved(rawBase);
+  const expectedPath = join(canonicalBase, `coord-copilot-${uid}-${sha256(realClone).slice(0, 16)}`);
+  const tracked = input.tracked ?? trackedLookup(realClone);
+  const record = inspectCopilotTempRecord(realClone, expectedPath, tracked);
+  const dirStat = lstatSync(expectedPath, { throwIfNoEntry: false });
+  const kept: string[] = [];
+
+  if (record.kind === "untrusted") {
+    kept.push(`${record.recordPath} ${record.reason} and was left in place`);
+    if (dirStat) {
+      kept.push(`Copilot temporary directory ${expectedPath} could not be verified against ${record.recordPath} and was left in place`);
+    }
+    return { kept };
+  }
+
+  if (record.kind === "missing") {
+    if (dirStat) {
+      kept.push(`Copilot temporary directory ${expectedPath} has no trusted record at ${record.recordPath} and was left in place`);
+    }
+    return { kept };
+  }
+
+  if (!dirStat) {
+    act(input.options, `remove Copilot temporary directory record ${record.recordPath}`, () => {
+      unlinkSync(record.recordPath);
+      for (const dir of [dirname(record.recordPath), dirname(dirname(record.recordPath))]) {
+        try { rmdirSync(dir); } catch { break; }
+      }
+    });
+    return { kept };
+  }
+
+  const marker = isOwnedPrivateDirectory(dirStat, uid) ? readCopilotOwnerMarker(expectedPath) : { kind: "invalid" as const };
+  if (marker.kind !== "valid" || marker.token !== record.token) {
+    kept.push(
+      `Copilot temporary directory ${expectedPath} did not match ownership record ${record.recordPath} and was left in place`
+    );
+    return { kept };
+  }
+
+  const dirDesc = `remove Copilot temporary directory ${expectedPath}`;
+  input.options.changes.push(dirDesc);
+  if (input.options.dryRun) {
+    input.options.log(`would ${dirDesc}\n`);
+  } else {
+    rmSync(expectedPath, { recursive: true, force: true });
+    input.options.log(`${dirDesc}\n`);
+  }
+
+  act(input.options, `remove Copilot temporary directory record ${record.recordPath}`, () => {
+    unlinkSync(record.recordPath);
+    for (const dir of [dirname(record.recordPath), dirname(dirname(record.recordPath))]) {
+      try { rmdirSync(dir); } catch { break; }
+    }
+  });
+  return { kept };
+};
 
 let realBashCache: string | null = null;
 
@@ -1070,6 +1330,7 @@ export type CopilotSandboxPaths = {
   worktrees: string;
   responses: string;
   drop: string;
+  tmp: string;
   launcher?: string;
 };
 
@@ -1081,7 +1342,6 @@ const seatbeltString = (value: string): string => {
 };
 
 export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): string => {
-  const cloneTmp = join(paths.clone, ".coord", "tmp");
   const launcherPath = resolve(paths.clone, paths.launcher ?? "start-copilot.sh");
   const protectedPaths = [
     join(paths.clone, ".coord", "bin"),
@@ -1090,17 +1350,17 @@ export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): stri
     launcherPath,
     join(paths.clone, ".git", "hooks")
   ];
-  const protectedAncestors = new Set<string>();
+  const unlinkDenied = new Set<string>([paths.tmp]);
   for (const target of protectedPaths) {
     let dir = dirname(target);
     while (dir !== paths.clone && isPathInside(paths.clone, dir)) {
-      protectedAncestors.add(dir);
+      unlinkDenied.add(dir);
       const next = dirname(dir);
       if (next === dir) break;
       dir = next;
     }
   }
-  const ancestorRules = [...protectedAncestors].sort().map((dir) => `  (literal ${seatbeltString(dir)})`);
+  const unlinkRules = [...unlinkDenied].sort().map((dir) => `  (literal ${seatbeltString(dir)})`);
   const body = [
     "(version 1)",
     "(allow default)",
@@ -1109,7 +1369,7 @@ export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): stri
     `  (subpath ${seatbeltString(paths.clone)})`,
     `  (subpath ${seatbeltString(paths.responses)})`,
     `  (subpath ${seatbeltString(paths.drop)})`,
-    `  (subpath ${seatbeltString(cloneTmp)})`,
+    `  (subpath ${seatbeltString(paths.tmp)})`,
     `  (literal "/dev/null")`,
     `  (literal "/dev/tty")`,
     `  (regex #"^/dev/fd/"))`,
@@ -1119,11 +1379,11 @@ export const renderCopilotMacSandboxProfile = (paths: CopilotSandboxPaths): stri
     `  (literal ${seatbeltString(join(paths.clone, ".github", "copilot", "settings.local.json"))})`,
     `  (literal ${seatbeltString(launcherPath)})`,
     `  (subpath ${seatbeltString(join(paths.clone, ".git", "hooks"))}))`,
-    ...(ancestorRules.length > 0
+    ...(unlinkRules.length > 0
       ? [
         `(deny file-write-unlink`,
-        ...ancestorRules.slice(0, -1),
-        `${ancestorRules.at(-1)!})`
+        ...unlinkRules.slice(0, -1),
+        `${unlinkRules.at(-1)!})`
       ]
       : []),
     `(deny file-read-data`,
@@ -1174,7 +1434,6 @@ export const writeCopilotMacSandboxProfile = (
   const existing = assertManagedCopilotMacSandboxProfile(clone, tracked);
   const text = renderCopilotMacSandboxProfile(paths);
   const path = join(clone, COPILOT_SANDBOX_PROFILE_RELATIVE_PATH);
-  mkdirSync(join(clone, ".coord", "tmp"), { recursive: true, mode: 0o700 });
   if (existing === text) return path;
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   if (existing === null) {
@@ -1211,12 +1470,77 @@ export const removeCopilotMacSandboxProfile = (
   return null;
 };
 
-export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, osPlatform: NodeJS.Platform = process.platform): void => {
+export type CopilotSandboxHostOptions = {
+  processProbe?: SandboxProcessProbe;
+};
+
+const verifySandboxProcessIdentity = (input: {
+  osPlatform: "linux" | "darwin";
+  probe: SandboxProcessProbe;
+  outsideEnv: NodeJS.ProcessEnv;
+  runInside: () => SpawnSyncReturns<Buffer>;
+}): void => {
+  function fail(detail: string): never {
+    const checkHint = input.osPlatform === "darwin"
+      ? "Check that /usr/bin/perl can query sysctl both outside and inside /usr/bin/sandbox-exec."
+      : "Check that /proc is readable both outside and inside bubblewrap (bwrap --proc /proc).";
+    throw new Error(
+      `Process identification is unavailable inside Copilot's sandbox (${detail}); coordinator claims and tests would fail there. ${checkHint}`
+    );
+  }
+  const outside = spawnSync(input.probe.command, input.probe.args, {
+    env: input.outsideEnv,
+    timeout: SANDBOX_PROBE_TIMEOUT_MS
+  });
+  if (outside.error || outside.status !== 0 || !Buffer.isBuffer(outside.stdout)) {
+    const reason = outside.error?.message || (Buffer.isBuffer(outside.stderr) ? outside.stderr.toString("utf8").trim() : "") || `exit ${outside.status ?? 1}`;
+    fail(`outside probe failed: ${reason}`);
+  }
+  const outsideObs = input.probe.parse(outside.stdout);
+  if (
+    outsideObs.kind !== "found" ||
+    outsideObs.command.trim() === "" ||
+    !Number.isSafeInteger(outsideObs.pgid) ||
+    outsideObs.pgid <= 0 ||
+    outsideObs.start.trim() === ""
+  ) {
+    fail("outside probe did not return a command, process group, and start time");
+  }
+
+  const inside = input.runInside();
+  if (inside.error || inside.status !== 0 || !Buffer.isBuffer(inside.stdout)) {
+    const reason = inside.error?.message || (Buffer.isBuffer(inside.stderr) ? inside.stderr.toString("utf8").trim() : "") || `exit ${inside.status ?? 1}`;
+    fail(`inside-sandbox probe failed: ${reason}`);
+  }
+  const insideObs = input.probe.parse(inside.stdout);
+  if (
+    insideObs.kind !== "found" ||
+    insideObs.command.trim() === "" ||
+    !Number.isSafeInteger(insideObs.pgid) ||
+    insideObs.pgid <= 0 ||
+    insideObs.start.trim() === ""
+  ) {
+    fail("inside-sandbox probe did not return a command, process group, and start time");
+  }
+  if (
+    outsideObs.command !== insideObs.command ||
+    outsideObs.pgid !== insideObs.pgid ||
+    outsideObs.start !== insideObs.start
+  ) {
+    fail("inside-sandbox process identity did not match outside-sandbox process identity");
+  }
+};
+
+export const checkCopilotSandboxHost = (
+  env: NodeJS.ProcessEnv = process.env,
+  osPlatform: NodeJS.Platform = process.platform,
+  options: CopilotSandboxHostOptions = {}
+): void => {
   if (osPlatform === "linux") {
     const probe = spawnSync(
       "bwrap",
       ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", "/bin/true"],
-      { encoding: "utf8", env, timeout: 5_000 }
+      { encoding: "utf8", env, timeout: SANDBOX_PROBE_TIMEOUT_MS }
     );
     if ((probe.status ?? 1) !== 0) {
       const detail = (probe.stderr || probe.error?.message || `exit ${probe.status ?? 1}`).trim();
@@ -1225,6 +1549,21 @@ export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, os
           "Install bubblewrap (e.g. sudo apt install bubblewrap) and ensure it can mount a read-only root."
       );
     }
+    const idProbe = options.processProbe ?? sandboxProcessProbe(process.pid, "linux");
+    if (idProbe === null) {
+      throw new Error("Process identification is unavailable inside Copilot's sandbox on Linux; coordinator claims and tests would fail there.");
+    }
+    verifySandboxProcessIdentity({
+      osPlatform: "linux",
+      probe: idProbe,
+      outsideEnv: env,
+      runInside: () =>
+        spawnSync(
+          "bwrap",
+          ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--", idProbe.command, ...idProbe.args],
+          { env, timeout: SANDBOX_PROBE_TIMEOUT_MS }
+        )
+    });
     return;
   }
   if (osPlatform === "darwin") {
@@ -1245,6 +1584,7 @@ export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, os
           worktrees: join(realProbeDir, "coord", "issue-1", "worktrees"),
           responses: join(realProbeDir, "coord", "issue-1", "agents", "copilot", "responses"),
           drop: join(realProbeDir, "completes", "issue-1", "copilot"),
+          tmp: join(realProbeDir, "tmp"),
           launcher: "start-copilot.sh"
         }),
         { mode: 0o600 }
@@ -1252,7 +1592,7 @@ export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, os
       const probe = spawnSync(
         "/usr/bin/sandbox-exec",
         ["-f", probeProfile, "/usr/bin/true"],
-        { encoding: "utf8", env, timeout: 5_000 }
+        { encoding: "utf8", env, timeout: SANDBOX_PROBE_TIMEOUT_MS }
       );
       if ((probe.status ?? 1) !== 0) {
         const detail = (probe.stderr || probe.error?.message || `exit ${probe.status ?? 1}`).trim();
@@ -1260,6 +1600,22 @@ export const checkCopilotSandboxHost = (env: NodeJS.ProcessEnv = process.env, os
           `Copilot child-process sandbox requires working /usr/bin/sandbox-exec on macOS (${detail}).`
         );
       }
+      const idProbe = options.processProbe ?? sandboxProcessProbe(process.pid, "darwin");
+      if (idProbe === null) {
+        throw new Error("Process identification is unavailable inside Copilot's sandbox on macOS; coordinator claims and tests would fail there.");
+      }
+      const cleanProbeEnv: NodeJS.ProcessEnv = { LC_ALL: "C", PATH: "/usr/bin:/bin" };
+      verifySandboxProcessIdentity({
+        osPlatform: "darwin",
+        probe: idProbe,
+        outsideEnv: cleanProbeEnv,
+        runInside: () =>
+          spawnSync(
+            "/usr/bin/sandbox-exec",
+            ["-f", probeProfile, idProbe.command, ...idProbe.args],
+            { env: cleanProbeEnv, timeout: SANDBOX_PROBE_TIMEOUT_MS }
+          )
+      });
       return;
     } finally {
       rmSync(probeDir, { recursive: true, force: true });

@@ -1,19 +1,21 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { readConfig } from "../src/state.js";
+import { readConfig, readCursorsState, readStartState, writeCursorsState } from "../src/state.js";
 import { DEFAULT_CLONE_IGNORES } from "../src/productIgnore.js";
 import {
   checkCopilotSandboxHost,
   COPILOT_SANDBOX_PROFILE_MARKER,
   effectOptions,
+  prepareCopilotTempDir,
   renderCopilotMacSandboxProfile,
   writeCopilotBashWrapper,
   writeCopilotMacSandboxProfile,
   writeGhWrapper
 } from "../src/setupWorkspace.js";
 import { ensureBuilt, git, repoRoot } from "./support/workspaceFixture.js";
+import { fixture as runLoopFixture, seedPendingPublication } from "./support/runLoopFixture.js";
 import {
   addConfig, configuredWorkspace, fakeGit, generatedFiles, gitRepo, installOnce, localProduct, tempProject, trackedProduct
 } from "./support/installFixture.js";
@@ -442,7 +444,8 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({args, cwd:process.cwd(), i
     const worktrees = join(issueRoot, "worktrees");
     const completesRoot = join(fixture.workspaceRoot, "completes[box]");
     const drop = join(completesRoot, "issue-17", "copilot");
-    for (const dir of [responses, inputs, worktrees, drop]) mkdirSync(dir, { recursive: true });
+    const sandboxTmp = join(fixture.workspaceRoot, "copilot-sandbox-tmp");
+    for (const dir of [responses, inputs, worktrees, drop, sandboxTmp]) mkdirSync(dir, { recursive: true });
 
     const fakeCoord = join(fixture.workspaceRoot, "fake-coord");
     mkdirSync(join(fakeCoord, "dist"), { recursive: true });
@@ -469,6 +472,7 @@ const lines = [
   "worktrees=" + ${JSON.stringify(realpathSync(worktrees))},
   "responses=" + ${JSON.stringify(realpathSync(responses))},
   "drop=" + ${JSON.stringify(realpathSync(drop))},
+  ...(process.env.OMIT_SETTING === "tmp" ? [] : ["tmp=" + ${JSON.stringify(realpathSync(sandboxTmp))}]),
   "launcher=" + (process.env.CUSTOM_LAUNCHER || ${JSON.stringify(join(realpathSync(clone), "start-copilot.sh"))}),
   ...(process.platform === "darwin" ? ["sandbox_profile=" + ${JSON.stringify(join(realpathSync(clone), ".coord/copilot-sandbox.sb"))}] : []),
   "allow_shell=pnpm"
@@ -515,6 +519,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
   agentSessionId: process.env.COPILOT_AGENT_SESSION_ID ?? null,
   hookDepth: process.env.COPILOT_HOOK_DEPTH ?? null,
   copilotRuntime: process.env.COORD_COPILOT_RUNTIME ?? null,
+  sandboxTmp: process.env.COORD_COPILOT_SANDBOX_TMP ?? null,
   sandboxLauncher: process.env.COORD_COPILOT_SANDBOX_LAUNCHER ?? null,
   gitWhich: cp.execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(),
   ghWhich: cp.execFileSync("/bin/sh", ["-c", "command -v gh"], { encoding: "utf8" }).trim()
@@ -568,6 +573,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       agentSessionId: string | null;
       hookDepth: string | null;
       copilotRuntime: string | null;
+      sandboxTmp: string | null;
       sandboxLauncher: string | null;
       gitWhich: string;
       ghWhich: string;
@@ -578,6 +584,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(data.agentSessionId).toBeNull();
     expect(data.hookDepth).toBeNull();
     expect(data.copilotRuntime).toBeNull();
+    expect(data.sandboxTmp).toBe(realpathSync(sandboxTmp));
     expect(data.sandboxLauncher).toBe(join(realpathSync(clone), "start-copilot.sh"));
     expect(data.ghToken).toBeNull();
     expect(data.githubToken).toBeNull();
@@ -592,8 +599,10 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     }
     const addDirs = data.args.flatMap((arg, i) => (arg === "--add-dir" ? [data.args[i + 1]] : []));
     expect(addDirs).toEqual([realpathSync(drop), realpathSync(responses), realpathSync(inputs), realpathSync(worktrees)]);
+    expect(addDirs).not.toContain(realpathSync(sandboxTmp));
     expect(addDirs).not.toContain(realpathSync(agentDir));
     expect(addDirs).not.toContain(realpathSync(fixture.coordRoot));
+    expect(data.args.some((arg) => arg.includes(realpathSync(sandboxTmp)))).toBe(false);
     expect(data.args.some((arg) => arg.includes("completes[[]box]/issue-17/copilot/**"))).toBe(true);
     expect(data.args).toContain("--allow-tool=shell(git:*)");
     expect(data.args).toContain("--allow-tool=shell(coord:*)");
@@ -626,6 +635,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     expect(manualRun.status, manualRun.stderr).toBe(0);
     const manualData = JSON.parse(readFileSync(capture, "utf8")) as typeof data;
     expect(manualData.bashPath).toBeNull();
+    expect(manualData.sandboxTmp).toBeNull();
     expect(manualData.args).toEqual(["--no-auto-update", "--model", "auto", "--reasoning-effort", "high"]);
 
     // A matching first pair cannot mask a malformed tail or incomplete issue settings.
@@ -641,6 +651,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     refused(settings, { FAIL_COPILOT_LAUNCH: "1" });
     refused(settings, { OMIT_SETTING: "effort" });
     refused(settings, { OMIT_SETTING: "model" });
+    refused(settings, { OMIT_SETTING: "tmp" });
     refused(["--model", "gpt-5.4", "--effort"]);
 
     // .coord/bin/gh injects workspace token for `gh issue` and passes `gh auth` through untouched.
@@ -668,9 +679,11 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     const fixture = configuredWorkspace({ agents: ["copilot"] });
     mkdirSync(fixture.clones[0]!, { recursive: true });
     const clone = realpathSync(fixture.clones[0]!);
+    git(clone, "init", "-q", "-b", "main");
     const siblingClone = join(realpathSync(fixture.workspaceRoot), "sibling-codex");
     const coordRoot = realpathSync(fixture.coordRoot);
     const completesRoot = join(realpathSync(fixture.workspaceRoot), "completes");
+    const tempBase = join(realpathSync(fixture.workspaceRoot), "copilot-tmp-base");
     const issueRoot = join(coordRoot, "issue-9");
     const agentDir = join(issueRoot, "agents", "copilot");
     const peerResponses = join(issueRoot, "agents", "codex", "responses");
@@ -679,7 +692,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     const worktrees = join(issueRoot, "worktrees");
     const ownDrop = join(completesRoot, "issue-9", "copilot");
     const peerDrop = join(completesRoot, "issue-9", "codex");
-    for (const dir of [siblingClone, peerResponses, ownResponses, inputs, worktrees, ownDrop, peerDrop,
+    for (const dir of [siblingClone, peerResponses, ownResponses, inputs, worktrees, ownDrop, peerDrop, tempBase,
       join(clone, ".github/copilot"), join(clone, ".git/hooks")]) {
       mkdirSync(dir, { recursive: true });
     }
@@ -687,6 +700,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     const opts = effectOptions(() => undefined, false);
     writeGhWrapper({ installRoot: repoRoot, clone, options: opts });
     writeCopilotBashWrapper({ installRoot: repoRoot, clone, options: opts });
+    const sandboxTmp = prepareCopilotTempDir({ clone, coordRoot, completesRoot, baseDir: tempBase });
     writeFileSync(join(clone, ".github/copilot/settings.local.json"), '{"hooks":{}}\n');
     writeFileSync(join(clone, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     writeFileSync(join(siblingClone, "README.md"), "sibling\n");
@@ -708,6 +722,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       worktrees,
       responses: ownResponses,
       drop: ownDrop,
+      tmp: sandboxTmp,
       launcher: "custom-copilot.sh"
     };
     writeFileSync(join(clone, "custom-copilot.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -738,6 +753,7 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
       COORD_COPILOT_SANDBOX_WORKTREES: sandboxPaths.worktrees,
       COORD_COPILOT_SANDBOX_RESPONSES: sandboxPaths.responses,
       COORD_COPILOT_SANDBOX_DROP: sandboxPaths.drop,
+      COORD_COPILOT_SANDBOX_TMP: sandboxPaths.tmp,
       COORD_COPILOT_SANDBOX_LAUNCHER: join(clone, "custom-copilot.sh"),
       ...(profilePath ? { COORD_COPILOT_SANDBOX_PROFILE: profilePath } : {})
     };
@@ -818,5 +834,106 @@ fs.writeFileSync(process.env.CAPTURE, JSON.stringify({
     });
     expect(hookRun.status, hookRun.stderr).toBe(0);
     expect(readFileSync(join(issueRoot, "agent-lifecycle.json"), "utf8")).toBe("hook-ok\n");
+
+    // External TMPDIR: writable, outside the clone, does not inherit clone's Git discovery (while a clone subfolder does).
+    const tmpCheck = runInSandbox([
+      'printf "%s\\n" "$TMPDIR"',
+      'echo ok > "$TMPDIR/probe.txt"',
+      'mkdir -p "$COORD_COPILOT_SANDBOX_CLONE/sub-control"',
+      'control_root="$(git -C "$COORD_COPILOT_SANDBOX_CLONE/sub-control" rev-parse --show-toplevel)"',
+      'printf "control=%s\\n" "$control_root"',
+      'if git -C "$TMPDIR" rev-parse --show-toplevel >/dev/null 2>&1; then echo "tmp-inherited-git"; exit 1; fi'
+    ].join(" && "));
+    expect(tmpCheck.status, tmpCheck.stderr).toBe(0);
+    expect(tmpCheck.stdout).toContain(`${sandboxTmp}\n`);
+    expect(tmpCheck.stdout).toContain(`control=${clone}\n`);
+    expect(existsSync(join(sandboxTmp, "probe.txt"))).toBe(true);
+
+    // Deleting TMPDIR from outside: next sandboxed command recreates it privately and works.
+    rmSync(sandboxTmp, { recursive: true, force: true });
+    const afterDelete = runInSandbox('echo recovered > "$TMPDIR/recovered.txt"');
+    expect(afterDelete.status, afterDelete.stderr).toBe(0);
+    expect(readFileSync(join(sandboxTmp, "recovered.txt"), "utf8")).toBe("recovered\n");
+    expect(statSync(sandboxTmp).mode & 0o777).toBe(0o700);
+
+    // Emptying TMPDIR in place (marker included) and adding an owner file: refused with exit 126, file survives.
+    for (const entry of readdirSync(sandboxTmp)) rmSync(join(sandboxTmp, entry), { recursive: true, force: true });
+    writeFileSync(join(sandboxTmp, "owner.txt"), "keep-owner\n");
+    const swapped = runInSandbox('echo should-not-run');
+    expect(swapped.status).toBe(126);
+    expect(readFileSync(join(sandboxTmp, "owner.txt"), "utf8")).toBe("keep-owner\n");
+
+    // Wrong TMPDIR path and missing COORD_COPILOT_SANDBOX_TMP each exit 126.
+    expect(runInSandbox("true", { COORD_COPILOT_SANDBOX_TMP: join(tempBase, "wrong-dir") }).status).toBe(126);
+    expect(runInSandbox("true", { COORD_COPILOT_SANDBOX_TMP: "" }).status).toBe(126);
+
+    // Clear owner file so sandboxTmp is empty and re-established for the in-sandbox Node check.
+    rmSync(join(sandboxTmp, "owner.txt"), { force: true });
+    expect(runInSandbox("true").status).toBe(0);
+
+    // Inside the sandbox: built coordinator modules claim/observe a runner and record real postComplete processIdentity.
+    const distDir = dirname(ensureBuilt());
+    const prevTmpdir = process.env.TMPDIR;
+    process.env.TMPDIR = sandboxTmp;
+    let inSandboxPaths: ReturnType<typeof runLoopFixture>["paths"];
+    let finalSha: string;
+    try {
+      const seeded = runLoopFixture();
+      inSandboxPaths = seeded.paths;
+      finalSha = seedPendingPublication(inSandboxPaths).finalSha;
+    } finally {
+      if (prevTmpdir === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = prevTmpdir;
+    }
+    const start = readStartState(inSandboxPaths);
+    writeFileSync(
+      inSandboxPaths.start,
+      JSON.stringify({
+        ...start,
+        postComplete: [{ name: "sandbox-hook", argv: [process.execPath, "-e", "setTimeout(() => {}, 250)"], timeoutMs: 10_000 }]
+      })
+    );
+    const cursors = readCursorsState(inSandboxPaths);
+    writeCursorsState(inSandboxPaths, {
+      ...cursors,
+      completed: true,
+      publication: { ...cursors.publication, status: "completed", finalSha }
+    });
+    const nodeCheckScript = join(sandboxTmp, "sandbox-process-check.mjs");
+    writeFileSync(
+      nodeCheckScript,
+      `import assert from "node:assert/strict";
+import { claimRunner, observeRunner } from ${JSON.stringify(join(distDir, "coordinatorRunner.js"))};
+import { runPostComplete } from ${JSON.stringify(join(distDir, "postComplete.js"))};
+import { runArgv } from ${JSON.stringify(join(distDir, "runLoop.js"))};
+import { readStartState, readCursorsState } from ${JSON.stringify(join(distDir, "state.js"))};
+import { issueRuntimePaths } from ${JSON.stringify(join(distDir, "paths.js"))};
+
+const coordRoot = ${JSON.stringify(inSandboxPaths.coordRoot)};
+const completesRoot = ${JSON.stringify(inSandboxPaths.completesRoot)};
+const paths = issueRuntimePaths(coordRoot, 1, completesRoot);
+const owner = claimRunner(coordRoot, 1, "coordinator");
+const observed = await observeRunner(coordRoot, 1);
+assert.equal(observed?.token, owner.row.token);
+owner.release();
+const start = readStartState(paths);
+const state = readCursorsState(paths);
+const after = await runPostComplete(paths, start, state, {
+  runner: runArgv,
+  log: () => undefined,
+  now: () => new Date().toISOString(),
+  sleep: () => Promise.resolve(),
+  wait: true,
+  consensusSha: ${JSON.stringify(finalSha)}
+});
+assert.equal(after.postComplete?.[0]?.status, "succeeded");
+assert.ok(typeof after.postComplete?.[0]?.processIdentity === "string" && after.postComplete[0].processIdentity.length > 0);
+`
+    );
+    const inSandboxNode = runInSandbox(`${JSON.stringify(process.execPath)} ${JSON.stringify(nodeCheckScript)}`);
+    expect(inSandboxNode.status, `${inSandboxNode.stdout}\n${inSandboxNode.stderr}`).toBe(0);
+    const savedRow = readCursorsState(inSandboxPaths).postComplete?.[0];
+    expect(savedRow?.status).toBe("succeeded");
+    expect(savedRow?.processIdentity).toBeTruthy();
   });
 });
