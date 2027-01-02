@@ -281,8 +281,11 @@ const CHOICE_OR_KEY = new RegExp([
   String.raw`(?:↑\s*\/?\s*↓|↓\s*\/?\s*↑)\s+(?:then\s+)?(?:${KEY_NAME}|${KEY_ACTION})\b`
 ].join("|"), "i");
 
-/** Two such rows together are an open slash menu. One alone can be a path and its branch. */
+/** Two adjacent rows like this are an open slash menu. One alone can be a path and its branch. */
 const SLASH_ENTRY = /^\/[a-z][\w:-]*\s{2,}\S/i;
+
+/** Claude can paint this below its input during a turn. */
+const CLAUDE_TURN_HINT = /\besc to interr\w*/i;
 
 /**
  * A row below the input that shows an open dialog or menu. Everything there
@@ -291,18 +294,20 @@ const SLASH_ENTRY = /^\/[a-z][\w:-]*\s{2,}\S/i;
  * Claude's own `esc to interrupt` hint, which it can paint there during a turn.
  */
 const statusDialogRow = (rows: readonly PaneLine[], explicitOnly = false): PaneLine | undefined => {
-  const entries = rows.filter((row) => !TASK_ROW.test(row.plain)).map((row) => {
-    const plain = unframed(row).replace(SELECTED, "");
-    return { row, plain: explicitOnly ? plain.replace(/\besc to interr\w*/i, "") : plain };
-  });
   let question: PaneLine | undefined;
-  for (const [index, { row, plain }] of entries.entries()) {
+  let slash: PaneLine | undefined;
+  for (const row of rows) {
+    if (TASK_ROW.test(row.plain)) continue;
+    const text = unframed(row).replace(SELECTED, "");
+    const plain = explicitOnly ? text.replace(CLAUDE_TURN_HINT, "") : text;
     if (question && /^(?:[•●○*-]\s*)?(?:yes|no|cancel)(?:[,.]|(?:\s+(?:yes|no|cancel))*$)/i.test(plain)) return question;
-    if (SLASH_ENTRY.test(plain) && SLASH_ENTRY.test(entries[index + 1]?.plain ?? "")) return row;
+    if ((!explicitOnly && selectedEntry(row)) || CHOICE_OR_KEY.test(plain)) return row;
     if (plain.endsWith("?")) question = row;
+    const entry = SLASH_ENTRY.test(plain) ? row : undefined;
+    if (entry && slash && slash.row + 1 === row.row) return slash;
+    slash = entry;
   }
-  return rows.find((row) => (!explicitOnly && selectedEntry(row)) ||
-    entries.some((entry) => entry.row === row && CHOICE_OR_KEY.test(entry.plain)));
+  return undefined;
 };
 
 /** A live status row just above the input row, whatever text it starts with. */
@@ -375,7 +380,7 @@ const museComposer = (paneText: string): PaneLine[] | null => {
   const lines = paneLines(paneText);
   const at = museInputAt(lines);
   const top = lines[at - 1];
-  if (!top || !MUSE_TOP.test(top.plain) || startColumn(top) !== startColumn(lines[at]!)) return null;
+  if (!top || !MUSE_TOP.test(top.plain) || top.row + 1 !== lines[at]!.row || startColumn(top) !== startColumn(lines[at]!)) return null;
   const end = lines.findIndex((line, index) => index > at && MUSE_RULE.test(line.plain) && startColumn(line) === startColumn(lines[at]!));
   return end < 0 || cursorIn(paneText, lines[at]!.row, lines[end]!.row) === false || statusDialogRow(lines.slice(end + 1))
     ? null : lines.slice(at, end);
@@ -440,7 +445,7 @@ const rowsHoldPrompt = (
     let rest = message;
     for (const [index, row] of rows.entries()) {
       const raw = stripAnsi(row.raw).trimEnd();
-      const text = index === 0 ? raw.replace(/^\s*[❯>] ?/, "") : row.plain;
+      const text = index === 0 ? raw.replace(/^\s*[❯›>]\s?/, "") : row.plain;
       if (text === "") return false;
       if (index > 0) {
         const consumedSpace = /^\s/.test(rest) && !rest.startsWith(text);
@@ -467,14 +472,15 @@ const rowsHoldPrompt = (
 };
 
 /**
- * Require the whole current prompt for Muse, Antigravity and after probing a
- * draft. Owner notes quoting the action ID do not authorize a submit.
+ * The input holds all of this action's current prompt and nothing else. An owner
+ * draft that quotes the action ID does not authorize a submit. Text typed after
+ * Vim keys starts with a space.
  */
-const wholePromptPending = (rows: PaneLine[] | undefined, actionPath: string, actionId: string, actionDigest?: string): boolean => {
-  const typed = rows?.map((line) => line.plain).join("").replace(/^[❯›>]/, "").replace(/\s+/g, "");
-  return typed !== undefined && [false, true].some((resend) =>
-    renderNudgeText(actionPath, actionId, actionDigest, resend).replace(/\s+/g, "") === typed);
-};
+const wholePromptPending = (rows: readonly PaneLine[] | undefined, actionPath: string, actionId: string, actionDigest?: string): boolean =>
+  rowsHoldPrompt(rows, [false, true].flatMap((resend) => {
+    const message = renderNudgeText(actionPath, actionId, actionDigest, resend);
+    return [message, ` ${message}`];
+  }));
 
 /**
  * Antigravity's or Claude's input box: the live input row and the rest of its
@@ -548,7 +554,7 @@ const antigravityPrompt = (paneText: string): boolean => {
 const withoutGrokSidebar = (paneText: string): string => {
   const rows = paneText.split("\n");
   const plain = rows.map(stripAnsi);
-  const at = plain.map((line) => line.includes("│ ❯")).lastIndexOf(true);
+  const at = paneRows(paneText).map((line) => !line.belowCursor && line.plain.includes("│ ❯")).lastIndexOf(true);
   if (at < 1 || !/^[^│]*│\s+│ ❯/.test(plain[at]!) || !/^[^│]*│\s+╭─/.test(plain[at - 1]!)) return paneText;
   const end = plain.findIndex((line, index) => index > at && /^[^│]*│\s+╰─/.test(line));
   if (end < 0 || !plain.slice(at, end).every((line) => line.includes("│"))) return paneText;
@@ -558,17 +564,27 @@ const withoutGrokSidebar = (paneText: string): string => {
 };
 
 /**
+ * Wide characters in the sidebar can move its divider to a position not seen on
+ * the box's rows, so the row was kept whole. Read a dialog beside it as well.
+ */
+const afterWideSidebar = (line: PaneLine): PaneLine =>
+  /^[^│]*[^ -~│][^│]*│/.test(line.plain) ? { ...line, plain: line.plain.replace(/^[^│]*│\s*/, "") } : line;
+
+/**
  * Grok's live composer: a closed box on the visible screen whose first row starts
  * with `❯`, with no dialog below it. Sign-in, trust and permission screens replace
  * the box, and Enter would answer them. Without the cursor in the box, the
  * transcript has the keyboard; `focused` is null when no cursor was recorded.
  */
 const grokComposer = (paneText: string): { above: PaneLine[]; rows: PaneLine[]; focused: boolean | null } | null => {
-  const lines = paneLines(withoutGrokSidebar(paneText));
-  const start = lines.map((line) => /^│ ❯/.test(line.plain)).lastIndexOf(true);
+  const conversation = withoutGrokSidebar(paneText);
+  const lines = paneLines(conversation);
+  const start = lines.map((line) => !line.belowCursor && /^│ ❯/.test(line.plain)).lastIndexOf(true);
   if (start < 1 || !/^╭─.*╮$/.test(lines[start - 1]!.plain) || lines[start - 1]!.row < (paneCursor(paneText)?.top ?? 0)) return null;
   const end = lines.findIndex((line, index) => index > start && !/^│.*│$/.test(line.plain));
-  if (!/│$/.test(lines[start]!.plain) || end < 0 || !/^╰─.*╯$/.test(lines[end]!.plain) || statusDialogRow(lines.slice(end + 1))) return null;
+  if (!/│$/.test(lines[start]!.plain) || end < 0 || !/^╰─.*╯$/.test(lines[end]!.plain)) return null;
+  const below = lines.slice(end + 1);
+  if (statusDialogRow(below) || (conversation !== paneText && statusDialogRow(below.map(afterWideSidebar)))) return null;
   return { above: lines.slice(0, start - 1), rows: lines.slice(start, end), focused: cursorIn(paneText, lines[start]!.row, lines[end]!.row) };
 };
 
@@ -682,56 +698,58 @@ const bareInputMarker = (paneText: string, vendor: "antigravity" | "claude"): bo
 const composerLineAt = (rows: readonly PaneLine[]): number =>
   rows.map((line) => !line.belowCursor && COMPOSER_LINE.test(line.plain)).lastIndexOf(true);
 
-const holdsActionId = (rows: readonly PaneLine[] | undefined, actionId: string): boolean =>
-  (rows ?? []).map((line) => line.plain).join("").replace(/\s+/g, "").includes(actionId);
-
-/** Without a box, an ID further on can be in a status line, so the input must start with this action's message. */
-const startsWithAction = (rows: readonly PaneLine[], actionId: string): boolean => {
-  const typed = rows.map((line) => line.plain).join("").replace(COMPOSER_LINE, "").replace(/\s+/g, "");
-  return ["", RESEND_PREFIX].some((prefix) =>
-    typed.startsWith(`${prefix}Read and execute coordinator action ${actionId}`.replace(/\s+/g, "")));
+/** An input without a box: its first row and the indented rows directly under it. Anything else can be status text. */
+const unboxedRows = (lines: readonly PaneLine[], at: number): PaneLine[] => {
+  if (at < 0) return [];
+  const end = lines.findIndex((line, index) => index > at &&
+    (line.row !== lines[index - 1]!.row + 1 || startColumn(line) <= startColumn(lines[at]!)));
+  return lines.slice(at, end < 0 ? lines.length : end);
 };
 
 /**
  * Claude's input. Outside a closed box, where its text ends is unknown. So it is
  * empty only if its row and the next one show that.
  */
-const claudeInput = (paneText: string): { empty: boolean; below: PaneLine[]; focused: boolean | null; holds: (actionId: string) => boolean } => {
+const claudeInput = (paneText: string): { empty: boolean; rows: PaneLine[]; below: PaneLine[]; focused: boolean | null } => {
   const box = ruledComposer(paneText, "❯");
   if (box !== null) {
     return { empty: box.rows.length === 1 && composerLineEmpty(box.rows[0]!.raw, "claude"),
-      below: box.below, focused: box.focused, holds: (actionId) => holdsActionId(box.rows, actionId) };
+      rows: box.rows, below: box.below, focused: box.focused };
   }
   const lines = paneLines(paneText);
   const live = inputRow(lines, "❯");
   const at = live < 0 ? composerLineAt(lines) : live;
   return {
     empty: live < 0 ? bareInputMarker(paneText, "claude") : emptyInputAt(lines, live, "claude"),
+    rows: unboxedRows(lines, at),
     // Where the text ends is unknown, so a pending message counts as rows below.
-    below: lines.slice(at + 1), focused: null,
-    holds: (actionId) => at >= 0 && startsWithAction(lines.slice(at), actionId)
+    below: lines.slice(at + 1), focused: null
   };
 };
 
-/**
- * True when this action's prompt is still sitting unsent in the composer, so a
- * resend submits it instead of typing it a second time. Only the input's own rows
- * count: history above it and the status area below it can name the action too.
- * Wrapping can split the UUID, so whitespace is ignored.
- */
-export const pendingPromptInComposer = (paneText: string, agentId: string, actionId: string): boolean => {
-  if (agentId === "claude") return claudeInput(paneText).holds(actionId);
+/** The rows of the live input, for the vendors whose whole message is matched row by row. */
+const typedRows = (paneText: string, agentId: string): readonly PaneLine[] => {
+  if (agentId === "claude") return claudeInput(paneText).rows;
+  if (agentId === "muse") return museComposer(paneText) ?? [];
   if (agentId === "codex") {
     // Enter would answer a dialog below the input instead of submitting the message.
     const input = codexInput(paneText);
-    return input !== null && !statusDialogRow(input.below) && (input.boxed ? holdsActionId : startsWithAction)(input.typed, actionId);
+    return input === null || statusDialogRow(input.below) ? [] : input.typed;
   }
-  const rows = agentId === "muse" ? museComposer(paneText) : isGrokSeat(agentId) ? grokComposer(paneText)?.rows
-    : agentId === "copilot" ? copilotComposer(paneText)?.rows : ruledComposer(paneText, ">")?.rows;
-  if (rows) return holdsActionId(rows, actionId);
   const lines = paneLines(paneText);
-  const at = composerLineAt(lines);
-  return at >= 0 && startsWithAction(lines.slice(at), actionId);
+  return ruledComposer(paneText, ">")?.rows ?? unboxedRows(lines, inputRow(lines, ">"));
+};
+
+/**
+ * True when this action's whole prompt is still sitting unsent in the composer, so
+ * a resend submits it instead of typing it a second time. Only the input's own rows
+ * count: history above it and the status area below it can name the action too.
+ */
+export const pendingPromptInComposer = (paneText: string, agentId: string, actionPath: string, actionId: string, actionDigest?: string): boolean => {
+  const messages = [false, true].map((resend) => renderNudgeText(actionPath, actionId, actionDigest, resend));
+  return isGrokSeat(agentId) ? grokComposerHolds(paneText, messages)
+    : agentId === "copilot" ? copilotComposerHolds(paneText, messages)
+      : wholePromptPending(typedRows(paneText, agentId), actionPath, actionId, actionDigest);
 };
 
 /**
@@ -3090,11 +3108,9 @@ export class TmuxController implements TerminalAdapter {
     const hookIdle = (): boolean => !firstReview && confirmed && options.resend !== true && options.hookIdle?.() === true;
     // The refusal of the latest capture that hook evidence overrode.
     let overridden: NudgeOutcome | null = null;
-    const promptPending = (text: string): boolean => actionId !== undefined && (
-      agent.id === "muse" ? wholePromptPending(museComposer(text) ?? undefined, actionPath, actionId, actionDigest)
-        : agent.id === "antigravity" ? wholePromptPending(ruledComposer(text, ">")?.rows, actionPath, actionId, actionDigest)
-          // Hook evidence excuses only an empty prompt, so an ID elsewhere was not typed.
-          : overridden === null && pendingPromptInComposer(text, agent.id, actionId));
+    // Hook evidence excuses only an empty prompt, so a message elsewhere was not typed.
+    const promptPending = (text: string): boolean => actionId !== undefined && overridden === null &&
+      pendingPromptInComposer(text, agent.id, actionPath, actionId, actionDigest);
     // Keystroke safety only. Codex queues a prompt typed mid-turn, so its
     // turn chrome vetoes only keys that include Escape, which cancels a turn.
     // Muse is not among them: Enter steers its running turn.
@@ -3134,7 +3150,8 @@ export class TmuxController implements TerminalAdapter {
         // A layout that is not recognized is refused too: the prompt must be seen to be empty.
         if (!promptPending(text)) {
           if (!empty) return busy;
-          if (resolveNudgeKeys(agent).prelude.includes("Escape") && claudeTurnChrome(text)) {
+          if (resolveNudgeKeys(agent).prelude.includes("Escape") &&
+              (claudeTurnChrome(text) || below.some((line) => CLAUDE_TURN_HINT.test(line.plain)))) {
             return { ...busy, detail: "the Escape key that Vim mode needs would stop the running turn" };
           }
         }
@@ -3158,15 +3175,12 @@ export class TmuxController implements TerminalAdapter {
         overridden = refused;
       }
       // On retry a dialog can still own the keys, even if hooks report idle.
-      // An edit during the probe can also have acquired the action ID.
       if (this.spaceTested.has(target) && (agent.id === "claude" || agent.id === "codex")) {
         const busy: NudgeOutcome = { status: "busy", reason: `${agent.id}-composer-not-ready`, stage };
         const input = agent.id === "claude" ? ruledComposer(text, "❯") : codexInput(text);
         if (statusDialogRow(input?.below ?? [])) return busy;
-        if (actionId !== undefined && promptPending(text)) {
-          const rows = input && "typed" in input ? input.typed : input?.rows;
-          if (!wholePromptPending(rows, actionPath, actionId, actionDigest)) return busy;
-        }
+        // Without a box, text after the message could be an edit made during the test.
+        if (!input && promptPending(text)) return busy;
       }
       return null;
     };
@@ -3174,7 +3188,10 @@ export class TmuxController implements TerminalAdapter {
     assertAuthority();
     const refused = proofRefusal(paneText, "prompt");
     if (refused !== null) {
-      if (!refused.reason.endsWith("-composer-not-ready") || promptPending(paneText)) return refused;
+      // A draft that quotes this action is the owner's, or an edited message, never a suggestion.
+      const quoted = (agent.id === "claude" || agent.id === "codex") && actionId !== undefined &&
+        typedRows(paneText, agent.id).map((line) => line.plain).join("").replace(/\s+/g, "").includes(actionId);
+      if (!refused.reason.endsWith("-composer-not-ready") || quoted || promptPending(paneText)) return refused;
       const result = await this.testSuggestion(target, agent, paneText, refused, assertAuthority, options.review);
       if (typeof result !== "string") return result;
       paneText = result;

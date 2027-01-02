@@ -72,7 +72,7 @@ hidden, reworded or several rows long, and it never makes a prompt ready. It can
 token counts such as `175.9k↑ 354↓`, a question mark or a branch such as `feature/y/n`.
 Rows there can only make coord wait, when they look like a dialog: selected or numbered
 options, permission questions, key instructions such as `Ctrl+Enter to confirm` and
-`↑/↓ Navigate  enter Select`, two or more slash-menu rows, and questions followed by
+`↑/↓ Navigate  enter Select`, two slash-menu rows that touch, and questions followed by
 answers such as `Yes, continue` or `Cancel`. The usual `shift+tab to cycle` and
 `shift+tab to switch mode` hints are safe. Other status text that looks like a control
 can cause a wait; the owner can still send with `n`. A question mark by itself cannot
@@ -202,7 +202,8 @@ is unknown, so coord types nothing into Codex automatically, even if its launche
 turned Vim off; the deferral names the cause. Enter for a message already in the
 input, final-review restarts and owner sends still work. Claude and Copilot look the
 same in every mode while empty. When their project settings say `editorMode: "vim"`,
-coord sends Escape and `i` first, never during a turn, and skips the Space test.
+coord sends Escape and `i` first, never during a turn, and skips the Space test. For
+Claude, `esc to interrupt` below the input counts as a turn here.
 Copilot's screen is checked before each of those keys, and they are not charged.
 
 Antigravity draws `>` between two rules. That box stays on screen during a turn,
@@ -238,10 +239,8 @@ draft can gain one space at the cursor. Coord leaves it there because deleting i
 could remove newer typing. Later polls skip the same text, including a space
 inserted in the middle. Once the input clears, the same suggestion can be
 tested again if it reappears. If a dialog interrupts delivery, coord checks for
-it again on retry and just before typing. Claude and Codex require the complete
-current message for submit-only recovery on these retries, so an edit that
-added the action ID alone cannot trigger Enter. The test spends no send and
-creates no hold.
+it again on retry and just before typing. A Claude or Codex draft that quotes the
+action ID is never tested. The test spends no send and creates no hold.
 
 Any other Claude layout is refused unless its prompt is seen to be empty: a bare
 marker, or one with only the dim suggestion, and no indented row under it. A
@@ -257,11 +256,13 @@ prompt: Codex paints its placeholder in an empty prompt, so that is read as a dr
 and refused.
 
 If the prompt holds only this action's message, coord presses Enter instead of
-typing it again. Antigravity and Muse must hold the complete current message.
-Outside the Space check above, Claude and Codex match the action ID in their
-input rows. An ID shown in a status line or footer does not count. Outside a
-closed box, Claude's input must start with this action's message. In Codex, nothing under its
-dim placeholder counts as typed, and a dialog below the input blocks Enter.
+typing it again. For every agent the input must hold the complete current message,
+or its resend form, with the same path and digest and nothing else. Only the line
+breaks that the screen adds are ignored. A draft that merely quotes the action ID is
+left alone. An ID shown in a status line or footer does not count. Outside a closed
+box, the message must start on the marker's row and continue only in the indented
+rows directly under it. In Codex, nothing under its dim placeholder counts as typed,
+and a dialog below the input blocks Enter.
 
 Muse, Claude and Codex are read once more just before the first key. If the
 message has appeared or gone since, or Codex has entered or left Vim Normal mode,
