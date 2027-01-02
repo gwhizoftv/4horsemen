@@ -1,6 +1,6 @@
 # Plan — issue 404: Copilot onboarding readiness and sandbox execution
 
-Revision of `16cef32e8199a41ace9b17f2cb91239d0c0e4760`. The issue has three independent
+Second revision, of `eac36340999b4592053c782770b2feeca9dc349e`. The issue has three independent
 parts, each fixed where the fault is:
 
 1. **Onboarding** asks the installed Copilot CLI, once, which account is signed in and
@@ -25,6 +25,13 @@ On macOS 26 arm64 with Node 26.12.1 and Copilot CLI 1.0.129, signed out, in empt
 | Can Copilot list models without a prompt? | Yes. `copilot --headless --no-auto-update --stdio` answers auth.getStatus and models.list over JSON-RPC with `Content-Length` frames. Signed out, the first says `isAuthenticated: false` and the second is an error. |
 | What does that query write? | With `--log-dir` set elsewhere, Copilot's settings file was unchanged. The CLI left an empty lock file and log folder, and added `firstLaunchAt` to its own state file on the first run only. |
 | Does it check a custom provider? | No. With `COPILOT_PROVIDER_BASE_URL` pointing at a local server, models.list never contacted it and still required a GitHub sign-in. |
+| Does an invalid token count as signed in? | No. With a made-up `COPILOT_GITHUB_TOKEN`, auth.getStatus said `isAuthenticated: false`. |
+| Is changing `HOME` enough to isolate it? | No. An inherited `COPILOT_HOME` was still used and written to. Replacing both left it untouched. |
+| What happens to a saved `auto` model? | In a flat workspace, `coord onboard` exits 2 with only the schema error and never mentions sign-in. It fails at the command's second saved-config read. From reading the code, a nested workspace fails at the first. |
+| Can a test reach a successful onboarding? | Not with a local origin, which always gives a startCompatibility finding. With a GitHub origin that Git's insteadOf setting redirects to a local repository, it exits 0. Today it does so with no model set, which is the bug. |
+| What do a stalled and a missing reader look like? | Synchronously, no exit status and `ETIMEDOUT` or `ENOENT`. Asynchronously, a killed child with no exit code, or `ENOENT`. |
+| Can a directory be told from its replacement? | Yes. Node and `/usr/bin/stat` gave the same inode and creation second, and a directory recreated in the same second had a new inode. |
+| Does the wrapper's ownership step work in Bash 3.2? | Yes, as a prototype. It refused and kept a replacement holding a file, a foreign record and a linked record. In 20 rounds of six parallel commands recreating the directory, none failed. |
 | What does `--add-dir` grant? | File access, and it loads skills and agents from that directory "as trusted configuration" (CLI help). |
 | Can a sandboxed test create a sibling under `/tmp`? | No: `Operation not permitted`. Nested `sandbox-exec` does work. |
 
@@ -48,6 +55,8 @@ No files are deleted.
   - `AgentSettingChoices` gains `copilotModel?: string`. `agentSettings()` uses it only
     for Copilot and only when the saved entry has no model.
 - `src/install.ts`
+  - `readPreviousConfig` throws a `SavedConfigError`, with today's message and the config
+    path, when a saved config cannot be read or is invalid.
   - `OnboardOptions` gains `copilotFindings?: DoctorFinding[]`, passed to `doctor`.
   - When the roster includes Copilot and no findings were supplied, `onboard` passes a
     blocking "Copilot access was not checked" finding. A direct caller therefore cannot
@@ -62,6 +71,13 @@ No files are deleted.
   - In `onboard` only, after `reviewAgentSettings`, run the check whenever the roster
     includes Copilot, with or without a home. Pass the findings on, and the default model
     if one was verified.
+  - A saved config can fail validation before that point, for example with `auto`. The
+    command reads saved configs in two places. Move the second read next to the first and
+    catch `SavedConfigError` around both. If the requested roster includes Copilot, run the
+    sign-in decision, and the model decision on the model read from the raw JSON if there is
+    one. Then fail with the original error followed by those findings. Nothing from the
+    invalid file is installed, no default is offered, and the exit code stays 2. Other
+    rosters and `coord install` see today's error.
   - Print the model and its source, for example
     `Copilot model: mai-code-2 (coord default, saved in <config path>)`.
   - `CliDependencies` gains `copilotAccess?: CopilotAccessReader`, like `codexQuota`.
@@ -75,16 +91,16 @@ every problem:
 | --- | --- | --- |
 | Configured model | It is a concrete, valid id, or nothing is configured | `auto`, malformed or unreadable: name the source and say how to choose a concrete model |
 | Sign-in | Copilot reports its own sign-in | Run `copilot login`, or replace `COPILOT_GITHUB_TOKEN` if that is set |
-| Access | The chosen id, or `mai-code-2` if none is configured, is listed and its policy is absent or `enabled` | Say it is unavailable and list usable ids. For any other policy state, including `unconfigured`, say it must be enabled first |
+| Access | The chosen id, or `mai-code-2` if none is configured, is listed and its policy is absent or `enabled` | If signed out, say access is unchecked, not that the model is unavailable. If signed in and unlisted, say it is unavailable and list usable ids. For any other policy state, including `unconfigured`, say it must be enabled first |
 
 - If there is no usable answer, the finding gives the reason, says that sign-in and model
   access are unchecked, and gives the `coord onboard` command to retry.
 - The default is saved only when all three decisions pass and nothing is configured.
   Nothing replaces a configured value, and Copilot's settings are never written.
-- With `COPILOT_PROVIDER_BASE_URL` set, access always stays unchecked, because the
-  model query does not reach the provider. Onboarding reports a blocking finding: the provider's model
-  was not verified; unset the provider variables and rerun `coord onboard`. A provider
-  key, a loopback address or GitHub's list does not count.
+- With `COPILOT_PROVIDER_BASE_URL` set, access always stays unchecked, because the model
+  query does not reach the provider. Onboarding reports a blocking finding: the provider's
+  model was not verified; unset the provider variables and rerun `coord onboard`. A
+  provider key, a loopback address or GitHub's list does not count.
 
 ### Part 2: process identity
 
@@ -117,22 +133,47 @@ Synchronous claims and asynchronous observers share these outcomes:
 "No such process" also requires `kill(pid, 0)` to fail. If it succeeds, the process is
 only hidden and the result is `null`. `EPERM` alone never decides.
 
+On macOS every read is a subprocess with a fixed limit, as today:
+
+| Read | Limit | On timeout, missing reader or nonzero exit |
+| --- | --- | --- |
+| Claim, synchronous | 2 seconds | `null`. Another live process keeps its claim. Publishing our own claim fails with the error above. |
+| Observer, asynchronous | 2 seconds | `null`, so the runner still counts as live. The event loop is never blocked. |
+| Hook process group and start time | 1 second | `undefined`, as today, so coord never signals that group |
+| Sandbox check, each read | 5 seconds, like the existing probe | A failed check |
+
+The sandbox check needs positive evidence: a nonempty command, a process group and a start
+time from both reads, which must then match. Two reads that fail the same way do not pass.
+Linux reads procfs directly, and only its sandbox check starts a process, with the same
+5-second limit.
+
 ### Part 3: `TMPDIR` and clone roots
 
 - `src/setupWorkspace.ts`
   - Add one function that prepares the directory and one that removes it. The name is
     `coord-copilot-<uid>-<16 hex of the clone path's SHA-256>` under the real path of
     `/tmp`.
-  - Preparing writes the full path to a record, copilot-tmp, in the clone's .coord/bin
-    folder. Copilot's shell already cannot write there on either platform, and cleaning
-    `/tmp` cannot remove it.
+  - Preparing writes a record, copilot-tmp, in the clone's .coord/bin folder. It has three
+    lines: a coord marker, the full path, and the directory's inode and creation time in
+    whole seconds. Cleaning `/tmp` cannot remove the record, and Copilot's shell already
+    cannot write there on either platform.
+  - Coord always works out the expected path itself, from the user id, the clone and the
+    base. The record only confirms it and never chooses what is used or deleted.
+  - Before the record is read, written or deleted, it must pass the checks the neighbouring
+    wrappers use: no symbolic link in its path, a regular file, not tracked by Git, and the
+    marker with the expected path. Otherwise launch refuses, uninstall keeps the record and
+    the directory, and both name the file. A link's target is never touched. If the clone
+    itself is being deleted, the record goes with it and the directory is still kept.
   - An existing directory is used only if it is a real directory, owned by this user with
-    mode 0700, and either the record names it or it is empty. Otherwise launch refuses,
-    names the directory and says to move it aside.
+    mode 0700, and either its inode and creation time match the record or it is empty. A
+    missing or empty one is (re)recorded by writing a temporary file and renaming it.
+    A nonempty replacement is refused, even at the recorded path. Launch names it and says
+    to move it aside.
   - Preparing also refuses a path that overlaps the clone, `coordRoot` or `completesRoot`
     in either direction, or that is inside a Git worktree.
-  - Removal acts only on the recorded path, and only if its name belongs to this clone and
-    the same checks pass. Anything else is kept and reported.
+  - Removal needs a trusted record whose inode and creation time match the directory. If the
+    directory is already gone, only the record is removed. Anything else is kept and
+    reported.
   - `CopilotSandboxPaths` gains `tmp`. The macOS profile allows writes there instead of
     the clone's old temporary folder, and stops a command from removing or replacing the
     directory itself, as it does for other protected parents. The old folder is no longer
@@ -145,16 +186,24 @@ only hidden and the result is `null`. `EPERM` alone never decides.
   - `launcher_prepare_copilot` reads and requires `tmp=`, and exports or unsets
     `COORD_COPILOT_SANDBOX_TMP` with its siblings. Copilot's `--add-dir` and tool grants
     do not change.
-  - The `copilot-bash` template requires the variable, requires it to equal the record,
-    and refuses an overlap with the clone or either root. It recreates a missing directory
-    with mode 0700, so cleaning does not break a running session. It then exits 126 unless
-    the directory is private, owned by this user and not a link. These are shell tests and
-    `ls -ld`, which work in Bash 3.2 and on Linux.
+  - The `copilot-bash` template requires the variable, requires it to equal the recorded
+    path, and refuses an overlap with the clone or either root. It recreates a missing
+    directory with mode 0700, so cleaning does not break a running session. It exits 126
+    unless the directory is private, owned by this user and not a link.
+  - It then applies the same ownership rule. If the identity does not match, it lists the
+    directory, reads the record again, and only then refuses contents or records an empty
+    directory. That order lets parallel commands recreate the directory without a lock: a
+    file can only appear after some command has recorded it. Like launch, it replaces only
+    a coord-written record. Launch has already refused a tracked one.
+  - These steps use shell tests, `ls`, `mktemp`, `mv` and `/usr/bin/stat`, with that
+    program's macOS or Linux format.
   - Linux binds the directory after the `/tmp` tmpfs. Both platforms set `TMPDIR` to it.
 - `src/install.ts`
   - `unwireAgentClone` removes the directory and record for Copilot before removing the
     wrappers, whether or not the clone is being deleted, and honours `--dry-run`. It still
     removes an empty old folder.
+  - `InstallOptions`, `OnboardOptions` and `UninstallOptions` gain the same test-only
+    `copilotTempBase`, so removal never takes its base from the record.
 - `src/gitExec.ts`
   - `isGitWorktree` now requires the folder to have its own `.git` entry and
     `worktreeRoot` to resolve to the folder itself. Linked worktrees still pass.
@@ -184,6 +233,7 @@ only hidden and the result is `null`. `EPERM` alone never decides.
   - Linux: read `cmdline`, `stat` and `status` under `/proc`. Start time is the kernel's
     tick count plus the boot id, which clock changes cannot move.
   - Apply each platform's `ps` escaping for the C locale.
+  - Apply the limits above in one place, and map every failure to "unavailable".
 - `src/copilotAccess.ts`
   - `readCopilotAccess`: start Copilot through the launcher library's existing executable
     lookup, send the two requests, and return the sign-in state and models. Bound time and
@@ -192,8 +242,11 @@ only hidden and the result is `null`. `EPERM` alone never decides.
     four repository token variables. Logs, and the GitHub CLI's config folder, point to a
     private temporary directory that is always deleted. A session reported as
     `authType: "gh-cli"` counts as not signed in.
-  - With no home, that temporary directory is also the child's home, so only a supplied
-    `COPILOT_GITHUB_TOKEN` can sign in.
+  - With no home, a supplied, nonblank `COPILOT_GITHUB_TOKEN` is required. Without one,
+    Copilot is not started, and the finding says sign-in and access are unchecked and how to
+    supply a token. With one, the child gets that temporary directory as both `HOME` and
+    `COPILOT_HOME`, replacing any inherited values. These overrides apply to the Copilot
+    child only, not to finding the program.
   - `checkCopilotReadiness`: the three decisions above, given a reader.
 
 ## Reuse and Scope
@@ -241,8 +294,12 @@ Each case fails today unless marked as a guard.
 2. Change "distinguishes an invisible PID from an unavailable ps" to feed the shared
    parser instead of putting a fake `ps` on `PATH`. For both synchronous and asynchronous
    readers under `EPERM`: another user's process and a zombie clear the claim. A short
-   reply and our own process with unreadable arguments keep it. Point the non-blocking
-   check at the new probe.
+   reply and our own process with unreadable arguments keep it. So do a timeout and a
+   missing reader, and with either one publishing our own claim fails. Inject those two
+   through the `childProcess` spy this file already uses. The new module looks up
+   `execFile` when it is called, so the spy reaches both readers. Expect the 2-second limit
+   on both calls. No test waits for a real timeout. These two need macOS, where the reader
+   is a subprocess. Point the non-blocking check at the new probe.
 3. Onboarding decisions, one table over the injected reader with recorded setup commands:
    - default saved; saved entry beats environment beats settings
    - `auto` while signed out gives both findings; an unreadable settings file saves nothing
@@ -250,15 +307,31 @@ Each case fails today unless marked as a guard.
 
    Assert the model passed on, the findings and the printed source. A roster without
    Copilot never calls the reader.
+
+   Add a saved `auto` while signed out, once in a flat and once in a nested workspace,
+   because they fail at different reads. Expect exit 2, the schema error, the model remedy
+   and the sign-in remedy. Setup is never called and the config file is unchanged.
 4. `readCopilotAccess` against a small stub `copilot`, with no workspace: split and
    out-of-order frames, a signed-out error, a policy state passed through, a secret in a
    malformed reply kept out of the message, and a hang stopped by a short limit. The stub
-   records its environment, which must have no repository token.
-5. Extend the existing real Copilot onboarding case, with the same stub:
+   records its environment, which must have no repository token. Then, with no home and an
+   inherited `COPILOT_HOME` holding a sentinel file:
+   - Without a token, the stub never starts and sign-in is unchecked.
+   - With one, the stub sees the same private directory as `HOME` and `COPILOT_HOME`. The
+     inherited folder is unchanged and the private one is gone afterwards.
+5. Extend the existing real Copilot onboarding case, with the same stub. Give its product a
+   GitHub origin redirected to the fixture's local repository, so that nothing but the
+   Copilot check can block it:
    - Call `onboard` directly without a check. Expect a blocking finding, no "Onboarded", no
      registration and no saved model.
-   - Run `coord onboard`. Expect exit 0, `mai-code-2` in the workspace config, and an
-     unchanged Copilot settings file. Start an issue and expect that model frozen.
+   - Run `coord onboard` with `COPILOT_PROVIDER_BASE_URL` set to a loopback port where
+     nothing listens, and everything else healthy. Expect a failing exit whose only finding
+     is the unchecked provider and its remedy, no "Onboarded", no registration and no saved
+     model. This goes through the real `onboard` and `doctor`, so it fails if either drops
+     the finding.
+   - Unset the provider and run it again. Expect exit 0, `mai-code-2` in the workspace
+     config, and an unchanged Copilot settings file. Start an issue, using the start stub
+     from the existing Copilot start case, and expect that model frozen.
    - Onboard again with a different saved model and expect it kept.
 6. In the existing launch case, expect `tmp=` and a private directory outside the clone.
 
@@ -268,7 +341,9 @@ Each case fails today unless marked as a guard.
    the fault depends on Git discovery. Inside the sandbox:
    - `$TMPDIR` is writable and outside the clone, and Git does not resolve it to the
      clone. As a control, a folder inside the clone does resolve to it.
-   - After the directory is deleted from outside, the next command works again.
+   - After the directory is deleted from outside, the next command works again. After it is
+     replaced by a private directory holding a file, the next command exits 126 and the
+     file survives.
    - A path that differs from the record, and a missing variable, each exit 126.
    - A Node script using the built modules claims and observes a runner, then runs one real
      hook through `runPostComplete` with `runArgv`. The saved row must have a nonempty
@@ -279,12 +354,18 @@ Each case fails today unless marked as a guard.
 
 Other files
 
-9. `test/doctor.test.ts`: replace the probe with a failing command and expect an
-   actionable Copilot finding. The existing healthy case is the guard.
-10. `test/install.uninstall.test.ts`, in the existing Copilot case: deselection removes the
-    recorded directory and its contents. An unrecorded private directory with the same
-    name, holding a file, cannot be prepared for launch and is left alone by uninstall. An
-    empty one is accepted.
+9. `test/doctor.test.ts`: replace the probe with a failing command, then with one that
+   succeeds but prints nothing both inside and outside. Expect an actionable Copilot finding
+   each time. The existing healthy case is the guard.
+10. `test/install.uninstall.test.ts`, in the existing Copilot case:
+    - Deselection removes the recorded directory and its contents.
+    - Replace the recorded directory with a private one holding an owner's file, leaving the
+      record as it was. Launch preparation refuses it, uninstall keeps and reports it, and
+      the file survives both. With no record the result is the same. An empty directory is
+      accepted.
+    - Make the record a link to an owner's file, then a file tracked by Git. Each time,
+      preparation refuses, and uninstall keeps and reports the record, the directory and the
+      link's target.
 11. `test/prepareAgentBranch.test.ts`: one repository with a tracked edit, an untracked
     file and a plain subfolder given as the agent root. Call issue preparation, base
     readiness with `force-wipe`, and manual apply. Expect `skipped-missing` each time, with
@@ -323,9 +404,11 @@ The implementer runs each changed test file in full, plus `pnpm lint` and
   whether it would. A wrong "not signed in" would block every such owner.
 - **Keep an ownership marker in `/tmp`.** macOS deletes files there after about three idle
   days, which would leave a directory coord could no longer trust.
-- **Record the directory's inode as well.** Recreating a cleaned directory would then need
-  a locked update across concurrent commands. Only the same user could make a private
-  directory with that exact name.
+- **Record only the path.** The path outlives the directory, so an owner's private directory
+  later placed there could be reused and deleted. The previous revision chose this because it
+  expected the inode to need a lock. The prototype shows it does not.
+- **Record only the inode.** Linux can give a new directory the inode of a deleted one, so
+  the creation time is recorded too.
 - **Use the caller's `TMPDIR` or a folder beside the clone.** On this Mac the first would
   make a 95-byte path, leaving almost no room for Unix socket names. The second puts a
   folder in the owner's project directory.
@@ -352,6 +435,12 @@ The implementer runs each changed test file in full, plus `pnpm lint` and
   would report it. All platform code is in one file, so replacing the reader is local.
 - **Linux is unverified from this machine.** Case 1 compares with the real `ps`, and case 7
   runs the real `bwrap` path on a Linux host.
+- **A filesystem may not report creation times.** Node and `stat` should then both give 0,
+  leaving the inode as the only check. That is unverified. If they disagreed, a directory
+  with contents would be refused, never deleted.
+- **Scratch files can block a launch.** If the record is lost while the directory still holds
+  files, launch refuses until the owner moves them. Coord cannot tell whose they are, so it
+  names the directory instead of guessing.
 - **Upgrading during a run.** Runner claims still match. An interrupted hook saved by an
   older version will not match, so coord takes the existing path of asking the owner to
   confirm it stopped. A Copilot session still open when its clone is reinstalled lacks the
@@ -362,8 +451,9 @@ The implementer runs each changed test file in full, plus `pnpm lint` and
 Onboarding reports success only when Copilot's sign-in and model are both confirmed, and it
 fills in `mai-code-2` only when nothing else is set. Coord identifies processes inside
 Copilot's sandbox without weakening it or changing its saved claims, and doctor proves that
-on each host. Temporary files leave the clone, survive routine cleaning, and are removed
-only when coord recorded them. Branch preparation cannot act on an enclosing repository.
+on each host. Temporary files leave the clone, and routine cleaning does not break a
+session. Coord deletes only the directory it created, not whatever is now at that path.
+Branch preparation cannot act on an enclosing repository.
 The change adds two source files and no dependency.
 
 ## Review Dispositions
@@ -374,7 +464,21 @@ Reviews:
 - claude `801f83a9be6f0129d8da242a4ace5124a2c0ad6d`
 - codex `65e853a5e1f177cf53d4e73a32be7208036bc956`
 
-### Required changes
+Verification ballots: `ae2dcd853f802d892eadcaf9a325a71c000c4ab4`. Antigravity and claude
+approved. Codex required the six changes below.
+
+### Required changes from verification
+
+| Change | Disposition |
+| --- | --- |
+| [verification-1:codex#1] | Incorporated. The record holds the directory's inode and creation time. Launch, the wrapper and uninstall all refuse a nonempty replacement, and a missing directory is recreated and recorded again. Cases 7 and 10 replace a recorded directory and check that the owner's file survives. |
+| [verification-1:codex#2] | Incorporated. The record gets the neighbouring wrappers' link, file-type, tracked-file and content checks before any use, and the expected path and base never come from it. Untrusted records and their targets are kept and reported. Case 10 covers a linked and a tracked record. |
+| [verification-1:codex#3] | Incorporated. The schema error stays, followed by the model and sign-in remedies, with no install and no default. A flat workspace fails at a later read than the one cited, so both reads are covered. Case 3 tests both layouts. |
+| [verification-1:codex#4] | Incorporated. Case 5 runs the real command against an unreachable loopback provider before the successful retry. Its origin had to change too, because the fixture's local origin blocks success on its own. |
+| [verification-1:codex#5] | Incorporated. Without a home, a token is required before Copilot starts, and both `HOME` and `COPILOT_HOME` are replaced. Case 4 uses an inherited folder with a sentinel, with and without a token. |
+| [verification-1:codex#6] | Incorporated. Part 2 has a table of limits and failure results, and the sandbox check needs positive evidence from both reads. Cases 2 and 9. |
+
+### Required changes from the first ballot
 
 | Change | Disposition |
 | --- | --- |
@@ -383,13 +487,13 @@ Reviews:
 | [ballot:antigravity#3] | Incorporated. The decisions are separate, and an unreadable or non-string setting is a finding that saves nothing. Case 3. |
 | [ballot:antigravity#4] | Partly incorporated. Logs go to a private directory that is always deleted, and no token is copied. Rejected: isolating the whole home, for the keychain reason under Alternatives. What remains is an empty lock file, an empty log folder and the CLI's own first-run entry, as with any Copilot launch. Case 5 checks that settings do not change. |
 | [ballot:antigravity#5] | Incorporated. No new grants, and the wrapper refuses overlaps. Cases 7 and 8. |
-| [ballot:antigravity#6] | Incorporated. The name includes the user id, removal needs the clone's record, and tests can set a checked base. Cases 7 and 10. |
+| [ballot:antigravity#6] | Incorporated. The name includes the user id, removal needs a trusted record that matches the directory itself, and tests can set a checked base. Cases 7 and 10. |
 | [ballot:antigravity#7] | Incorporated in the outcome table, with one refinement: a zombie still accepts `kill(pid, 0)` but is dead, so it clears the claim, as `ps` does today. Case 2. |
 | [ballot:antigravity#8] | Incorporated. Case 7 runs a real hook through `runPostComplete`. |
 | [ballot:claude#1] | Incorporated. Same change as antigravity 2. |
 | [ballot:claude#2] | Incorporated. A custom provider is always a blocking finding. Case 3. |
 | [ballot:claude#3] | Incorporated. Same change as antigravity 1, and the risk says when to relax it. |
-| [ballot:claude#4] | Incorporated. Case 3 includes `auto` while signed out. |
+| [ballot:claude#4] | Incorporated. Case 3 includes `auto` while signed out, from the environment and from a saved config. |
 | [ballot:claude#5] | Incorporated. Case 8 expects unchanged grants. |
 | [ballot:claude#6] | Incorporated through `copilotTempBase`, which only tests can set. |
 | [ballot:claude#7] | Incorporated. Case 7. |
@@ -399,9 +503,9 @@ Reviews:
 | [ballot:codex#2] | Incorporated. One Perl reader serves every Node version. The sandbox check requires command, process group and start time. |
 | [ballot:codex#3] | Incorporated. One outcome table covers claims and observers. Case 2 tests both. Signal rules do not change. |
 | [ballot:codex#4] | Satisfied by design. No Node entry point is spawned from source: the query runs inside the asynchronous command, and the sandbox check runs Perl or `cat`. Case 4 uses the framed stub, and case 7 runs the built reader in the wrapper. |
-| [ballot:codex#5] | Incorporated. The custom-provider outcome is defined. Case 3 covers its finding, and case 5 shows that a blocking finding prevents the banner, registration and default. |
-| [ballot:codex#6] | Incorporated. Home, tokens, GitHub CLI fallback and the no-home case are specified, and the signed-in reply is marked unverified. Cases 3 and 4 cover policy and sign-in failures. |
-| [ballot:codex#7] | Incorporated more simply. One directory replaces the parent and child, and the record is stored in the clone, where cleaning cannot remove it. A missing directory is recreated, an empty one is accepted, and unrecorded contents are refused and kept. Cases 7 and 10. |
+| [ballot:codex#5] | Incorporated. The custom-provider outcome is defined. Case 3 covers its finding, and case 5 runs the real command with a provider and shows no banner, registration or default. |
+| [ballot:codex#6] | Incorporated. Home, tokens, GitHub CLI fallback and the no-home case are specified, and the signed-in reply is marked unverified. Cases 3 and 4 cover policy and sign-in failures, and case 4 checks the no-home environment. |
+| [ballot:codex#7] | Incorporated more simply. One directory replaces the parent and child, and the record is stored in the clone, where cleaning cannot remove it. It identifies the directory itself, not only its path. A missing directory is recreated, an empty one is accepted, and other contents are refused and kept. Cases 7 and 10. |
 | [ballot:codex#8] | Incorporated. Tests use a checked base inside their own `TMPDIR`. Preparation, the wrapper and removal all use the same record. |
 
 ### Review findings about this plan
@@ -417,7 +521,7 @@ Reviews:
 | antigravity, Claude 7 (`--add-dir`, overlap) | Incorporated, as in antigravity 5. |
 | antigravity, scope note on renaming `isGitWorktree` | Incorporated. The name stays and only its body changes, so the branch source and the plain-clone test helper leave the file map. |
 | codex 1 (unchecked registration) | Incorporated, as in antigravity 2. |
-| codex 5 (ownership before cleanup) | Incorporated through the record, mode 0700 and the clone-specific name. The inode is rejected, as explained under Alternatives. Case 10 uses an unrelated directory. |
+| codex 5 (ownership before cleanup) | Incorporated in full. The record identifies the directory by inode and creation time, which the previous revision had rejected. Case 10 uses an unrelated directory at the recorded path. |
 | codex 6 (trusted configuration) | Incorporated, as in antigravity 5. |
 | codex 7 (test location) | Incorporated, as in codex change 8. |
 | codex 8 (post-complete in the wrapper) | Incorporated, as in antigravity 8. |
