@@ -1,0 +1,19 @@
+{
+  "actionId": "40680c88-3b38-4261-8c9d-4644c23fcb47",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "57e349a9fae5d391c2a8adcd406c6f13d682145021b1233462cd1e50f97facf5",
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "protocolVersion": 2,
+  "rationale": "Claude's revised plan satisfactorily incorporates all required onboarding, process-identity, scratch-TMPDIR, worktree-root, and in-sandbox test changes, and gives a sound technical justification for redirecting Copilot logs and GH config without copying plaintext tokens.",
+  "requiredChanges": [],
+  "responseSha256": "8a596c2ec8498db220c89b705224bfe432a9f9e7ae418040fb280b9b3ef97a0f",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "eac36340999b4592053c782770b2feeca9dc349e",
+    "path": ".plans/issue-404/plan.md"
+  },
+  "round": 1
+}

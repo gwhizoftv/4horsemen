@@ -1,0 +1,26 @@
+{
+  "actionId": "cefdc6a8-491d-42f6-8033-0be16e25ceac",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "revise",
+  "inputSetHash": "57e349a9fae5d391c2a8adcd406c6f13d682145021b1233462cd1e50f97facf5",
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "protocolVersion": 2,
+  "rationale": "The revision covers all change IDs and narrows the file map, but its path-only record can authorize deletion of replacement files and the onboarding and process checks still leave required failure cases unresolved.",
+  "requiredChanges": [
+    "[ballot:codex#7], [ballot:antigravity#6] and Codex review finding 5. Revise lines 126–135, 148–152 and 326–328. A recorded path survives deletion of its directory. A different same-user 0700 directory containing owner files at that path then passes reuse and recursive removal. The same-user argument does not resolve this case. Bind the record to the created directory or use equivalent verifiable ownership, refresh it safely when recreating missing scratch, and refuse to adopt or delete a nonempty replacement. Extend case 10 by replacing previously recorded scratch while leaving its record intact and checking that the owner's sentinel survives.",
+    "[ballot:codex#7] and Codex review finding 5. Define how the new .coord/bin/copilot-tmp record itself is protected before writing, trusting or deleting it. The shell's read-only mount does not protect a pre-existing tracked file, symlink or unrelated file from host-side launch and uninstall. Reuse the managed-file and tracked-path checks for the adjacent wrappers, validate the exact expected clone and base independently of record contents, and preserve and report untrusted records and their targets.",
+    "[ballot:antigravity#3] and [ballot:claude#4]. Cover a malformed or auto workspace model on re-onboarding. The check at lines 62–64 comes after savedGitHubAccount, which calls readConfig before reviewAgentSettings and rejects a saved Copilot auto at src/state.ts:306. The owner therefore misses an independently detectable missing login. Keep the schema failure, add the model remedy and independent sign-in diagnostic on this early exit for Copilot, and test the combination without installing from a partially valid config or saving a default.",
+    "[ballot:codex#5]. Exercise the actual blocking path for an unreachable custom provider. Case 3 uses recordedCommands, whose onboard stub always returns a healthy report, and case 5 only tests a missing check. Both can pass if install drops supplied errors. Reuse case 5 with a loopback provider and an otherwise healthy environment before the successful retry. Assert a failing exit, actionable unchecked-provider finding, no success banner, no owner registration and no saved default.",
+    "[ballot:claude#1], [ballot:antigravity#2] and [ballot:codex#6]. Specify how disabled-home probes override both HOME and COPILOT_HOME and require an explicitly supplied Copilot token before accepting sign-in. Changing only HOME leaves an inherited COPILOT_HOME effective. Exercise the child environment in case 4 with a sentinel COPILOT_HOME, including rejection without an explicit token. Case 3's injected reader cannot check this isolation.",
+    "[ballot:codex#2] and [ballot:codex#3]. State explicit bounds for both synchronous and asynchronous macOS process lookups and the sandbox capability probe. Lines 179–186 describe the parser but omit the existing subprocess deadlines. A stalled reader must not hang claim acquisition or observation. Map timeout or missing reader to unavailable for a present PID, fail self-publication, and require positive command, group and birth data for preflight even if both reads fail identically. Cover these outcomes with the existing injected cases."
+  ],
+  "responseSha256": "a6ddbec641e1954fbd824764b7d97f1579264ab66f6170d21cffc85cd0d52964",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "eac36340999b4592053c782770b2feeca9dc349e",
+    "path": ".plans/issue-404/plan.md"
+  },
+  "round": 1
+}
