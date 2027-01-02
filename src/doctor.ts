@@ -20,6 +20,7 @@ import {
   GIT_WRAPPER_RELATIVE_PATH,
   grokLauncherKind,
   hasTerminalDeliveryAdapter,
+  launcherSupportsStartSettings,
   postCompleteCwd,
   postCompleteProductRoot,
   productName
@@ -469,6 +470,8 @@ const checkClone = (input: {
       findings.push(finding("launcher", launcher, error instanceof Error ? error.message : String(error),
         "Move aside any custom launcher and re-run coord install."));
     }
+  } else if (!launcherSupportsStartSettings(input.agent, launcher)) {
+    findings.push(finding("launcher", launcher, "The launcher cannot apply the configured starting settings.", "Re-run coord install."));
   }
 
   return findings;

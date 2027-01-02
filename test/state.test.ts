@@ -98,9 +98,23 @@ describe("operational state", () => {
       expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
       expect(() => startStateSchema.parse({ ...legacy, agents: [{ ...agent, delivery }] })).toThrow(/requires pull delivery/);
     }
-    expect(() => coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, id: "claude", model: "provider/model" }] }))
-      .toThrow(/only supported on the opencode, grok, and copilot agents/);
     expect(startStateSchema.parse(legacy)).toEqual(legacy);
+
+    for (const id of ["claude", "codex", "antigravity", "muse", "grok", "cursor", "copilot", "opencode"]) {
+      const settings = { id, model: "provider/model", ...(id === "opencode" ? {} : { effort: "future_v2-high" }) };
+      const { agents } = coordinatorConfigSchema.parse({ ...config, agents: [{ ...agent, ...settings }] });
+      expect(agents[0]).toMatchObject(settings);
+      expect(startStateSchema.parse({ ...legacy, agents, originalRoster: [id] }).agents[0]).toMatchObject(settings);
+    }
+    const rejects = (settings: { id: string; model?: string; effort?: string }, reason: RegExp) => {
+      const agents = [{ ...agent, ...settings }];
+      expect(() => coordinatorConfigSchema.parse({ ...config, agents })).toThrow(reason);
+      expect(() => startStateSchema.parse({ ...legacy, agents, originalRoster: [settings.id] })).toThrow(reason);
+    };
+    rejects({ id: "opencode", effort: "high" }, /no effort option/);
+    rejects({ id: "other", effort: "high" }, /effort is only supported/);
+    rejects({ id: "other", model: "model" }, /model is only supported/);
+    for (const effort of ["", "--help", "two words", 'hi"gh', "high\n"]) rejects({ id: "codex", effort }, /effort/);
   });
 
   it("keeps one Grok participant under its saved id, with an optional single-token model", () => {
