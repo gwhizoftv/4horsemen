@@ -1,0 +1,35 @@
+{
+  "actionId": "0a8c7196-1511-4037-a79d-6062374ae9b9",
+  "agent": "codex",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "82391a48310d4535eaedab028918dc2cc1c8714d",
+      "path": ".signals/issue-403/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "ca4e8cf0ba295be5569d08c54af87d8da26f024e",
+      "path": ".signals/issue-403/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8a5cb98a1aa5e789bc679ab3882d53a9a2404d90",
+      "path": ".signals/issue-403/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "19866dee53562f2b7d01b132a24ac6e072488f79f008412625457554be8c50e8",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "All three requested Enter on a boxed private Codex draft quoting the current UUID. Claude also failed with unknown shape, so the common full-message repair must cover both shapes. Claude had the highest complete score and is the safest repair base because it alone withheld Enter on an unboxed note with the ID in status and also blocked legacy Claude confirmations. Its real capture test accounts for shape support. My comparison probes recorded requested keys only. Live vendor behavior remains uncertain and no coordinator check results were supplied.",
+  "requiredChanges": [
+    "At initial and final automatic submit-only checks for Codex and Claude, require the entire composer to match the rendered current normal or resend action including path and supplied digest. Allow display wrapping while preserving meaningful whitespace. Test boxed and unboxed drafts quoting the ID or adding notes, including unknown Codex shape and a draft appearing on recapture. Withhold keys and reservation on mismatch and retain exact pending submission. Update documentation accordingly.",
+    "Require unboxed pending text to start on the live marker row and bound continuations in all fallback paths. Test a blank Claude marker followed by a status row containing the full nudge. It must never trigger Escape and Enter as pending.",
+    "Strip Grok frame characters per row before joining focused composer text in pendingPromptInComposer. Test a UUID split across two rows and reject invalid or unfocused boxes without generic fallback.",
+    "Replace the nested identity scan in statusDialogRow with one pass over normalized entries preserving first blocking row and selection behavior."
+  ],
+  "responseSha256": "859c7e3399a0f6324857169d753e951fdb0be2b2699953f1b6e22496deb1630c"
+}

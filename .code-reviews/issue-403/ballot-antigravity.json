@@ -1,0 +1,35 @@
+{
+  "actionId": "0d5129c1-10d8-4d48-9fd3-6390b89a64a4",
+  "agent": "antigravity",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "82391a48310d4535eaedab028918dc2cc1c8714d",
+      "path": ".signals/issue-403/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "ca4e8cf0ba295be5569d08c54af87d8da26f024e",
+      "path": ".signals/issue-403/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8a5cb98a1aa5e789bc679ab3882d53a9a2404d90",
+      "path": ".signals/issue-403/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "19866dee53562f2b7d01b132a24ac6e072488f79f008412625457554be8c50e8",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "Claude's pin (ca4e8cf0, highest score 87.5 with no critical failures) is the only implementation that passes every core safety and compatibility boundary—unboxed Codex startsWithAction, boxed and unboxed Claude explicit confirmations while preserving non-Vim esc-to-interrupt status hints, Copilot Vim cursor presence, blank cursor rows inside closed boxes, Grok full-width dialogs containing a pipe, and no hardware-cursor veto on Claude or Antigravity—and needs only minor targeted repairs; no coordinator-recorded test runs were available for any pin, so the judgment rests on code inspection and cross-worktree repro probes.",
+  "requiredChanges": [
+    "In src/tmux.ts:3111 (strictRefusal for Codex), when paneCursor(text)?.shape is empty or missing, allow Enter only when wholePromptPending(input?.typed, actionPath, actionId, actionDigest) holds rather than boxed pendingPromptInComposer substring matching, so an owner draft mentioning actionId is never submitted under an unknown Vim mode.",
+    "In src/tmux.ts:307 (statusDialogRow), require adjacent screen rows (entries[index + 1]!.row.row === row.row + 1) for slash-menu detection so two /path   branch status rows separated by a blank line do not falsely block delivery.",
+    "In src/tmux.ts:696 (startsWithAction), src/tmux.ts:376 (museComposer), and src/tmux.ts:568 (grokComposer), reject a bare empty marker row in startsWithAction, require top.row + 1 === lines[at]!.row in museComposer, and ignore belowCursor rows in grokComposer.",
+    "In test/tmux.test.ts:2995 and test/tmux.test.ts:2356, add the missing planned assertions for refusing first-review paste on unboxed Antigravity (Plan Test 2) and deferring text and Space under an empty Codex cursor_shape even with a generated launcher containing tui.vim_mode_default=false (Plan Test 7)."
+  ],
+  "responseSha256": "f4ee568a5fed5e946f16ff62080efa4e3520ccab436d30ea4bdd4ffe15ea35b7"
+}

@@ -1,0 +1,34 @@
+{
+  "actionId": "bea19352-a813-4e67-9201-3b0086d769ef",
+  "agent": "claude",
+  "artifact": "comparison-ballot",
+  "choice": "claude",
+  "implementations": [
+    {
+      "agent": "antigravity",
+      "commitSha": "82391a48310d4535eaedab028918dc2cc1c8714d",
+      "path": ".signals/issue-403/implementation-ready-antigravity.json"
+    },
+    {
+      "agent": "claude",
+      "commitSha": "ca4e8cf0ba295be5569d08c54af87d8da26f024e",
+      "path": ".signals/issue-403/implementation-ready-claude.json"
+    },
+    {
+      "agent": "codex",
+      "commitSha": "8a5cb98a1aa5e789bc679ab3882d53a9a2404d90",
+      "path": ".signals/issue-403/implementation-ready-codex.json"
+    }
+  ],
+  "inputSetHash": "19866dee53562f2b7d01b132a24ac6e072488f79f008412625457554be8c50e8",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "I choose claude, my own implementation and the highest complete score in my comparison (82.5, against 80 for antigravity and 71.25 for codex), so there is no departure from the scores; the 2.5-point lead over antigravity is small and I am judging my own work, so the other votes are the independent check. No implementation had a critical failure, but each can answer a dialog on at least one screen, and the sidebar repair is needed for mine before it is accepted. I prefer it to antigravity because it keeps Claude's mid-turn sends, does not add an unplanned hidden-cursor veto for Antigravity, and keeps the cursor check in one helper. Codex's is the smallest change, but it refuses an idle Codex whose last answer quotes `esc to interrupt`, narrows the mid-turn queue the plan keeps, and omits the planned confirmation check for unboxed Claude prompts. My evidence is code reading and scripted screens, not live CLIs, and cursor behaviour during active turns remains unmeasured. In all three, a pending Codex message above `tab to queue message` no longer gets Enter; I have not confirmed that current Codex shows that text there, so I do not require a change for it.",
+  "requiredChanges": [
+    "src/tmux.ts withoutGrokSidebar: a dialog below Grok's box must block text and Enter even when the sidebar cell beside it holds wide characters. Today `  日本語 › s … │ 1. Yes` keeps its sidebar text, so the numbered-choice pattern misses it and coord types the message and presses Enter; the base refused. Find the divider by display column, or also run the dialog check on the text after the divider. Keep refusing a full-width dialog that contains a bar, such as `Press Enter to confirm │ details`, and keep sending over a full-width custom status row.",
+    "test/tmux.test.ts: extend the existing Grok sidebar cases with (a) a numbered dialog beside a wide-character sidebar row and (b) a full-width `Press Enter to confirm │ details` row. Both must give no key and no reservation.",
+    "src/tmux.ts Claude delivery: when the prelude contains Escape (editorMode vim), do not exempt the `esc to interrupt` hint below the box. Refuse before any key, because Escape could interrupt that running turn. Keep the exemption when there is no Escape prelude, so ordinary mid-turn sends still work. Add one case to the existing Claude editor-mode test."
+  ],
+  "responseSha256": "9d6539d5e2b78a57c6a7ea293334f825284f683040530c2e0e45f82ee14123dc"
+}
