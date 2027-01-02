@@ -1,0 +1,19 @@
+{
+  "actionId": "f86bbbbe-ae3c-49cd-8de3-583c26e60090",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "b2a6a4a352817e5e5d3a0c87d4a47490b2b996c2e0ddb4cb0ee37908c5308355",
+  "issue": 404,
+  "issueSessionId": "issue-404:d9d9e5b53736f3ddb5302735f1dcf71017624458",
+  "protocolVersion": 2,
+  "rationale": "Claude's third revision resolves [verification-2:codex#1] cleanly by replacing inode/birthtime matching with an atomic 128-bit .coord-owner symlink marker paired with the protected .coord/bin/copilot-tmp record, removing OS-specific stat divergence and inode-reuse collisions while keeping all prior dispositions, tests, and the file map intact.",
+  "requiredChanges": [],
+  "responseSha256": "d9ff621c2ff764e5bbdd63dc7708c6428a13437b307bae703f21b3933bc2880b",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "014cbfbed72de9f267de3d5535920a1337e7fa3b",
+    "path": ".plans/issue-404/plan.md"
+  },
+  "round": 3
+}
