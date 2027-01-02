@@ -4,14 +4,29 @@
   "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
   "agent": "claude",
   "inputSetHash": "dd38da448cc94313c6ce36f73cf997730d729ac0d02d39a66b65716c73594337",
-  "artifact": "plan-amendment-request",
-  "actionId": "8e68d809-03d3-46d5-8101-c825c0e2b032",
-  "scopeHash": "086ae68fa4fedc5542182f5450dc79584fa8804f7bb7338329b3e9e08b546bb2",
-  "explanation": "The plan requires a Codex input to hold tmux's visible cursor before a restart, but missed one existing test that restarts a real tmux pane. It paints an idle Codex screen and leaves the cursor below the footer, where real Codex never puts it, so the planned check refuses the restart and the test fails. No product path is missing.",
-  "additionalPaths": [
-    {
-      "path": "test/xtermDaemon.test.ts",
-      "reason": "Its case 'preserves the original panes and gates real PTY input' must place the cursor on the painted prompt row, as real Codex does. This is one escape sequence in one existing string; no case or assertion changes. In a scratch copy with the planned product change, the file fails that one case without the edit and passes 30 of 30 with it."
-    }
+  "artifact": "implementation-ready",
+  "implementationCommitSha": "ca4e8cf0ba295be5569d08c54af87d8da26f024e",
+  "scopeHash": "d0e3827c7f6fc7a6f58876fb75e24deaa8ffd42ff54b42e5421b1ce168816756",
+  "approvedPaths": [
+    ".github/copilot/settings.local.json",
+    "0/bar",
+    "1/block",
+    "1/default",
+    "UNBOXED_FOOTER.antigravity",
+    "UNBOXED_FOOTER.claude",
+    "docs/coord-driver.md",
+    "docs/readiness-policy.md",
+    "docs/setup-workspace.md",
+    "feature/y/n",
+    "ownerAttention.ts",
+    "runLoop.ts",
+    "src/tmux.ts",
+    "test/integration.test.ts",
+    "test/runLoop.decisions.test.ts",
+    "test/runLoop.recovery.test.ts",
+    "test/runLoop.workflow.test.ts",
+    "test/support/runLoopFixture.ts",
+    "test/tmux.test.ts",
+    "test/xtermDaemon.test.ts"
   ]
 }
