@@ -758,7 +758,7 @@ describe("lifecycle nudge canary", () => {
     });
     let nowMs = Date.parse("2026-08-18T00:00:00.000Z");
     let submittedPrompts = 0;
-    const idle = "› \n? for shortcuts\n";
+    const idle = "────\n› \n────\ncoord-cursor:0:1:1:bar\n";
     let paneText = idle;
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\t0\n", stderr: "" };

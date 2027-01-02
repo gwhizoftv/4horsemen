@@ -599,10 +599,15 @@ acknowledgement, session or tool events and has no transcript reader, so the
 stall watchdog reads only pane activity; `coord status` reports its hook
 coverage as unverified. Usage analytics and quota recovery are unavailable.
 
+Automatic Codex typing needs cursor shape reporting (tmux 3.6 or later).
+On older versions use an explicit owner reminder or upgrade tmux. A launcher
+default cannot establish the current editor mode. For Copilot, clone-local
+`.github/copilot/settings.local.json` with `editorMode: "vim"` enables a guarded
+Escape then i sequence only for new automatic messages in an idle focused box.
+
 Muse's terminal adapter follows its measured screen (Muse Code 1.4.10). The
 pane command is the versioned `muse-bin-<version>`. The live composer is the
-last `❯` line above a `─` rule and exactly one status footer that starts with
-the model (`muse-wonder-1.0 · high · …`). A running turn keeps that composer
+`❯` input between matching-column rules, with an optional status area. A running turn keeps that composer
 painted and shows `◈ Thinking (3s · esc to interrupt)` above it, so coord
 refuses delivery (`muse-turn-chrome`): Enter would steer the running turn.
 Narrow panes shorten or clip that line (`runn… (24s · esc to interrupt)`,
@@ -616,8 +621,7 @@ after a foreground reset, coord presses Space once to dismiss an unknown
 suggestion. If the input stays nonempty, coord leaves the space in the draft
 and waits (`muse-composer-not-ready`). If the composer changes
 between the first check and the final recapture, delivery defers and decides
-again on the next poll. An unknown screen, including a missing or replaced
-footer, fails closed (`muse-no-prompt`). Delivery
+again on the next poll. An unknown screen, including a missing closing rule or an open menu, fails closed (`muse-no-prompt`). Delivery
 types the prompt and Enter with no vim prelude. Muse never receives Escape,
 which interrupts a turn, even from configured keys. Explicit owner reminders
 keep bypassing readiness.

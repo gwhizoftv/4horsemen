@@ -504,7 +504,7 @@ describe("ready-driven delivery and stall watchdog", () => {
   });
 
   it.each([
-    { vendor: "codex", chrome: "• Working (3m 2s • esc to interrupt)\n› \n? for shortcuts" }
+    { vendor: "codex", chrome: "• Working (3m 2s • esc to interrupt)\n────\n› \n────\ncoord-cursor:0:3:1:bar" }
   ])("issue 415: sends each of six actions exactly once to a $vendor turn that never stops", async ({ vendor, chrome }) => {
     const f = safetyFixture(vendor);
     const loop = f.makeLoop();
@@ -666,7 +666,7 @@ describe("ready-driven delivery and stall watchdog", () => {
     const loop = f.makeLoop();
     await loop.runTick();
     expect(f.ui.sends).toBe(1);
-    f.ui.text = `• done\n› ${f.ui.sentTexts[0]}\n? for shortcuts`;
+    f.ui.text = `• done\n› ${f.ui.sentTexts[0]}\n\n? for shortcuts\ncoord-cursor:0:2:1:bar`;
     for (let check = 0; check < 3; check++) { f.advance(60_000); await loop.runTick(); }
     expect(f.ui.sends).toBe(1);
     expect(readAgentLifecycle(f.paths).agents.codex!.action!.resentAt).not.toBeNull();

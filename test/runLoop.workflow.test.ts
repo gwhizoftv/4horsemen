@@ -426,7 +426,7 @@ describe("effectful run loop", () => {
     const draft = "private meeting notes";
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\t0", stderr: "" };
-      if (args[0] === "capture-pane") return { exitCode: 0, stdout: `›\n  ${draft}\n? for shortcuts`, stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: `›\n  ${draft}\n\n? for shortcuts\ncoord-cursor:0:1:1:bar`, stderr: "" };
       return { exitCode: 0, stdout: "", stderr: "" };
     });
     const messages: string[] = [];
@@ -629,7 +629,7 @@ describe("effectful run loop", () => {
     let nowMs = Date.now();
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\n", stderr: "" };
-      if (args[0] === "capture-pane") return { exitCode: 0, stdout: `${body}\n\n› ${draft}\n\n  ? for shortcuts`, stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: `${body}\n\n────\n› ${draft}\n────\ncoord-cursor:0:${body.split("\n").length + 2}:1:bar`, stderr: "" };
       if (args[0] === "send-keys" && args.includes("-l")) literalNudges += 1;
       return { exitCode: 0, stdout: "", stderr: "" };
     });

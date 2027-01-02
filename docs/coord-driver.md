@@ -756,13 +756,12 @@ For Muse it asks before moving from the former pull default to both.
 Per-agent config controls owner UI:
 
 - `nudgePrelude` — tmux key names sent before the text (Codex default: `i` for
-  vim insert, sent only when its footer shows `Vim: Normal`). Generated Codex
-  launchers disable vim per process; Claude's installed clone-local
-  `editorMode: "normal"` also suppresses its default `a`. An explicit Claude
-  prelude still overrides that default. Without that local setting Claude keeps
-  its legacy vim handling, since vim NORMAL may have no visible indicator. Each
+  Vim insert when tmux reports a block cursor). If tmux reports no cursor
+  shape, automatic Codex typing waits even with Vim disabled at launch.
+  Claude uses Escape then i only with clone-local `editorMode: "vim"`.
+  An explicit Claude prelude overrides this default. Each
   entry is one key followed by the prelude gap, so a trailing space such as
-  `"a "` adds no delay. When any prelude key is sent, the typed text starts with
+  `"a "` adds no delay. For Claude and Codex, text after a prelude starts with
   a space, so a key that lands in the composer reads `i Read and execute …`
   rather than running into the prompt
 - `nudgeSubmit` — tmux keys after the text (Claude default: `Escape` then

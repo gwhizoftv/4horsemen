@@ -834,7 +834,7 @@ describe("effectful run loop", () => {
     let literalNudges = 0;
     const tmux = new TmuxController(async (args) => {
       if (args[0] === "display-message") return { exitCode: 0, stdout: "0\tcodex\t0\n", stderr: "" };
-      if (args[0] === "capture-pane") return { exitCode: 0, stdout: "› \n? for shortcuts\n", stderr: "" };
+      if (args[0] === "capture-pane") return { exitCode: 0, stdout: "────\n› \n────\ncoord-cursor:0:1:1:bar\n", stderr: "" };
       if (args[0] === "send-keys" && args.includes("-l")) literalNudges += 1;
       return { exitCode: 0, stdout: "", stderr: "" };
     });

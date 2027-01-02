@@ -10,7 +10,7 @@ import { initialAgentLifecycle, observeAgentLifecycle, readAgentLifecycle } from
 import { createIssueRuntime, issueRuntimePaths } from "../../src/paths.js";
 import { CoordinatorRunLoop } from "../../src/runLoop.js";
 import { cursorsStateSchema, initializeOperationalState, readCursorsState, readStartState, writeCursorsState } from "../../src/state.js";
-import { TmuxController } from "../../src/tmux.js";
+import { TmuxController, withCursor } from "../../src/tmux.js";
 import type { RunLoopDependencies } from "../../src/runLoop.js";
 
 export const roots: string[] = [];
@@ -83,12 +83,12 @@ export const fixture = (options: { prPolicy?: "owner-only" | "coord-open-unmerge
 };
 
 /** An idle prompt every vendor check accepts, including empty Claude, Antigravity and Codex composers. */
-export const IDLE_PANE = "Antigravity Gemini\n❯ \n> \n› \n? for shortcuts";
+export const IDLE_PANE = withCursor("Antigravity Gemini\n────\n❯ \n────\n────\n> \n────\n────\n› \n────", 8, { y: 8, visible: true, shape: "bar" });
 /** Measured Muse Code 1.4.10 idle tail: voice-input rule, empty composer, rule and status footer. */
 const MUSE_IDLE_PANE = "── Voice input (alt(option)+v to start) ────\n❯\n────────────────\n  muse-wonder-1.0 · high · /clone · Launch overrides";
 
 /** Measured Grok 2.0.25 composer box and footer. */
-const grokBox = (draft: string) => `╭${"─".repeat(40)}╮\n│ ❯ ${draft} │\n╰${"─".repeat(20)} stub · always-approve ─╯\n\n  Shift+Tab:mode  │  Ctrl+x:shortcuts   [unified]`;
+const grokBox = (draft: string) => withCursor(`╭${"─".repeat(40)}╮\n│ ❯ ${draft} │\n╰${"─".repeat(20)} stub · always-approve ─╯\n\n  Shift+Tab:mode  │  Ctrl+x:shortcuts   [unified]`, 1, { y: 1, visible: true, shape: "bar" });
 
 export const safetyFixture = (vendor = "codex", dependencies: RunLoopDependencies = {}) => {
   const { paths } = fixture();
