@@ -1,0 +1,19 @@
+{
+  "actionId": "04f41775-e85f-4ea6-b5f6-a7b4a48517d5",
+  "agent": "antigravity",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "15071b188c1b7a6e18b24331572ba0877303ddf740b4d938e1868bb38313ba72",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "The second revision cleanly incorporates both [verification-1:codex#1] (two-level Claude confirmation veto preserving ❯ main) and [verification-1:codex#2] (deferring Codex text/Space whenever cursor shape is unknown, even for generated launchers) alongside all earlier required changes and complete test and documentation coverage.",
+  "requiredChanges": [],
+  "responseSha256": "1d730f5e1a4f7e83b1b7bbb5c1d89fac43ae1a9fe44df4e157fff4e2b10d36c7",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "c944825e7615f9a405ddc68629f98ca493dbc654",
+    "path": ".plans/issue-403/plan.md"
+  },
+  "round": 2
+}

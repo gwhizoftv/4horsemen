@@ -1,0 +1,19 @@
+{
+  "actionId": "961a1b35-4278-46a7-b168-6c4631e1c36c",
+  "agent": "codex",
+  "artifact": "plan-verify-ballot",
+  "disposition": "approve",
+  "inputSetHash": "15071b188c1b7a6e18b24331572ba0877303ddf740b4d938e1868bb38313ba72",
+  "issue": 403,
+  "issueSessionId": "issue-403:88e7301b7180715c92ee6b5e95e1f55248b54be1",
+  "protocolVersion": 2,
+  "rationale": "Tests 4 and 7 now cover focused Claude confirmations and unknown Codex mode even with a managed launcher, and the existing queue tests justify preserving Enter-only delivery during a Codex turn.",
+  "requiredChanges": [],
+  "responseSha256": "5c7b3018d96e8845b83b1f004cdd62f3f1d2c01953cd13fd880d32e31d82f87b",
+  "revisedPlan": {
+    "agent": "claude",
+    "commitSha": "c944825e7615f9a405ddc68629f98ca493dbc654",
+    "path": ".plans/issue-403/plan.md"
+  },
+  "round": 2
+}
